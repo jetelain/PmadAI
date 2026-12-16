@@ -202,4 +202,43 @@ public class MultimodalAttachmentQueueTests
         };
         Assert.Equal(0, queue.EstimateUnmaterializedVisualTokens(materializedUnkeyedHistory, startMessageIndex: 0));
     }
+
+    [Fact]
+    public void PruneToIncludedMessages_RetainsReferencedUnkeyedVisualsAndRemovesUnreferencedOnes()
+    {
+        var queue = new MultimodalAttachmentQueue();
+        var retainedResolved = MakeVisual(null, "panels/retained-resolved.png", 1);
+        var droppedResolved = MakeVisual(null, "panels/dropped-resolved.png", 2);
+        var retainedPending = MakeVisual(null, "panels/retained-pending.png", 3);
+        var droppedPending = MakeVisual(null, "panels/dropped-pending.png", 4);
+
+        queue.Stage(retainedResolved);
+        queue.Stage(droppedResolved);
+
+        var retainedResolvedText = VisionDefaults.FormatLoadedImageToolResult(retainedResolved.SourcePath, 800, 600, "image/png", retainedResolved.EstimatedTokens);
+        var droppedResolvedText = VisionDefaults.FormatLoadedImageToolResult(droppedResolved.SourcePath, 800, 600, "image/png", droppedResolved.EstimatedTokens);
+        var retainedPendingText = VisionDefaults.FormatLoadedImageToolResult(retainedPending.SourcePath, 800, 600, "image/png", retainedPending.EstimatedTokens);
+        var droppedPendingText = VisionDefaults.FormatLoadedImageToolResult(droppedPending.SourcePath, 800, 600, "image/png", droppedPending.EstimatedTokens);
+
+        // Move the first two into _bySourcePath
+        Assert.Single(queue.ResolveForToolRun([(null, retainedResolvedText)]));
+        Assert.Single(queue.ResolveForToolRun([(null, droppedResolvedText)]));
+
+        // Leave the other two pending in _unkeyedQueue
+        queue.Stage(retainedPending);
+        queue.Stage(droppedPending);
+
+        var includedMessages = new List<ChatMessage>
+        {
+            new(ChatRole.Tool, [new FunctionResultContent(string.Empty, retainedResolvedText)]),
+            new(ChatRole.Tool, [new FunctionResultContent(string.Empty, retainedPendingText)])
+        };
+
+        MultimodalAttachmentQueue.PruneToIncludedMessages(queue, includedMessages);
+
+        Assert.Single(queue.ResolveForToolRun([(null, retainedResolvedText)]));
+        Assert.Empty(queue.ResolveForToolRun([(null, droppedResolvedText)]));
+        Assert.Single(queue.ResolveForToolRun([(null, retainedPendingText)]));
+        Assert.Empty(queue.ResolveForToolRun([(null, droppedPendingText)]));
+    }
 }

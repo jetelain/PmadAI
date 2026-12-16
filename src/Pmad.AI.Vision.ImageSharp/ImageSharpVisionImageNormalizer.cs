@@ -41,38 +41,9 @@ public sealed class ImageSharpVisionImageNormalizer : IVisionImageNormalizer
         string logicalSourcePath,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(logicalSourcePath);
-
-        if (!File.Exists(filePath))
-        {
-            throw new FileNotFoundException($"Image file not found: '{logicalSourcePath}'.", filePath);
-        }
-
-        byte[] rawBytes;
-        await using (var stream = new FileStream(
-            filePath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            bufferSize: 4096,
-            useAsync: true))
-        {
-            if (stream.CanSeek && stream.Length > _options.MaxImageBytes)
-            {
-                throw new VisionImageException(
-                    logicalSourcePath,
-                    $"Image '{logicalSourcePath}' ({FormatByteSize(stream.Length)}) exceeds maximum allowed vision image size of {FormatByteSize(_options.MaxImageBytes)}.");
-            }
-
-            rawBytes = await ReadBoundedBytesAsync(stream, _options.MaxImageBytes, logicalSourcePath, cancellationToken).ConfigureAwait(false);
-        }
-
-        var extension = Path.GetExtension(filePath);
-        if (string.IsNullOrWhiteSpace(extension))
-        {
-            extension = Path.GetExtension(logicalSourcePath);
-        }
+        var (rawBytes, extension) = await VisionDefaults
+            .ReadBoundedImageFileAsync(filePath, _options.MaxImageBytes, logicalSourcePath, cancellationToken)
+            .ConfigureAwait(false);
 
         return NormalizeBytes(rawBytes, extension, logicalSourcePath);
     }
@@ -94,7 +65,7 @@ public sealed class ImageSharpVisionImageNormalizer : IVisionImageNormalizer
         {
             throw new VisionImageException(
                 logicalSourcePath,
-                $"Image '{logicalSourcePath}' ({FormatByteSize(rawBytes.Length)}) exceeds maximum allowed vision image size of {FormatByteSize(_options.MaxImageBytes)}.");
+                $"Image '{logicalSourcePath}' ({VisionDefaults.FormatByteSize(rawBytes.Length)}) exceeds maximum allowed vision image size of {VisionDefaults.FormatByteSize(_options.MaxImageBytes)}.");
         }
 
         ImageHeaderInfo headerInfo;
@@ -170,7 +141,7 @@ public sealed class ImageSharpVisionImageNormalizer : IVisionImageNormalizer
             {
                 throw new VisionImageException(
                     logicalSourcePath,
-                    $"Normalized image '{logicalSourcePath}' ({FormatByteSize(outputBytes.Length)}) exceeds maximum allowed vision image size of {FormatByteSize(_options.MaxImageBytes)}.");
+                    $"Normalized image '{logicalSourcePath}' ({VisionDefaults.FormatByteSize(outputBytes.Length)}) exceeds maximum allowed vision image size of {VisionDefaults.FormatByteSize(_options.MaxImageBytes)}.");
             }
 
             return new NormalizedVisionImage(
@@ -246,68 +217,6 @@ public sealed class ImageSharpVisionImageNormalizer : IVisionImageNormalizer
         {
             return null;
         }
-    }
-
-    private static async Task<byte[]> ReadBoundedBytesAsync(
-        Stream stream,
-        long maxBytes,
-        string logicalSourcePath,
-        CancellationToken cancellationToken)
-    {
-        int capacity = stream.CanSeek && stream.Length > 0 && stream.Length <= Math.Min(maxBytes, Array.MaxLength)
-            ? (int)stream.Length
-            : 0;
-        using var ms = new MemoryStream(capacity);
-        var buffer = new byte[81920];
-        long totalRead = 0;
-
-        while (true)
-        {
-            int bytesRead = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (bytesRead == 0)
-            {
-                break;
-            }
-
-            totalRead += bytesRead;
-            if (totalRead > maxBytes)
-            {
-                throw new VisionImageException(
-                    logicalSourcePath,
-                    $"Image '{logicalSourcePath}' ({FormatByteSize(totalRead)}+) exceeds maximum allowed vision image size of {FormatByteSize(maxBytes)}.");
-            }
-
-            ms.Write(buffer, 0, bytesRead);
-        }
-
-        if (totalRead == 0)
-        {
-            throw new VisionImageException(logicalSourcePath, $"Image '{logicalSourcePath}' is empty.");
-        }
-
-        return ms.ToArray();
-    }
-
-    private static string FormatByteSize(long bytes)
-    {
-        const long OneKilobyte = 1024L;
-        const long OneMegabyte = 1024L * 1024;
-
-        if (bytes >= OneMegabyte)
-        {
-            return bytes % OneMegabyte == 0
-                ? string.Create(CultureInfo.InvariantCulture, $"{bytes / OneMegabyte} MB")
-                : string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)OneMegabyte:F1} MB");
-        }
-
-        if (bytes >= OneKilobyte)
-        {
-            return bytes % OneKilobyte == 0
-                ? string.Create(CultureInfo.InvariantCulture, $"{bytes / OneKilobyte} KB")
-                : string.Create(CultureInfo.InvariantCulture, $"{bytes / (double)OneKilobyte:F1} KB");
-        }
-
-        return string.Create(CultureInfo.InvariantCulture, $"{bytes} bytes");
     }
 
     private static (byte[] Bytes, string MediaType, int WidthPx, int HeightPx) ResizeAndEncode(

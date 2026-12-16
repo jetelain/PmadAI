@@ -120,7 +120,70 @@ public sealed class MultimodalToolInjectionChatClient : DelegatingChatClient
                 runEnd++;
             }
 
-            var stagedVisuals = queue.ResolveForToolRun(runToolResults);
+            IReadOnlyList<StagedVisualContent> stagedVisuals;
+            if (runEnd < messages.Count && IsInjectedVisualMessage(messages[runEnd]))
+            {
+                CollectMessageVisualIdentity(messages[runEnd], out var presentCallIds, out var presentSourcePaths);
+                var uncoveredResults = new List<(string? CallId, string? ResultText)>();
+                foreach (var (callId, resultText) in runToolResults)
+                {
+                    if (!string.IsNullOrWhiteSpace(callId))
+                    {
+                        if (!presentCallIds.Contains(callId))
+                        {
+                            uncoveredResults.Add((callId, resultText));
+                        }
+                    }
+                    else
+                    {
+                        bool isCoveredUnkeyed = presentSourcePaths.Count > 0 &&
+                            ((!string.IsNullOrWhiteSpace(resultText) &&
+                              presentSourcePaths.Any(p => resultText.Contains(p, StringComparison.OrdinalIgnoreCase))) ||
+                             string.IsNullOrWhiteSpace(resultText) ||
+                             !resultText.Contains('\''));
+                        if (!isCoveredUnkeyed)
+                        {
+                            uncoveredResults.Add((callId, resultText));
+                        }
+                    }
+                }
+
+                if (uncoveredResults.Count == 0)
+                {
+                    i = runEnd;
+                    continue;
+                }
+
+                var uncoveredVisuals = queue.ResolveForToolRun(uncoveredResults);
+                if (uncoveredVisuals.Count == 0)
+                {
+                    i = runEnd;
+                    continue;
+                }
+
+                if (uncoveredResults.Count == runToolResults.Count)
+                {
+                    stagedVisuals = uncoveredVisuals;
+                }
+                else
+                {
+                    var combinedVisuals = queue.ResolveForToolRun(runToolResults).ToList();
+                    foreach (var uncoveredVisual in uncoveredVisuals)
+                    {
+                        if (!combinedVisuals.Any(v => ReferenceEquals(v, uncoveredVisual)))
+                        {
+                            combinedVisuals.Add(uncoveredVisual);
+                        }
+                    }
+
+                    stagedVisuals = combinedVisuals;
+                }
+            }
+            else
+            {
+                stagedVisuals = queue.ResolveForToolRun(runToolResults);
+            }
+
             if (stagedVisuals.Count > 0)
             {
                 bool alreadyFollowedByVisualUser = runEnd < messages.Count &&
@@ -516,6 +579,36 @@ public sealed class MultimodalToolInjectionChatClient : DelegatingChatClient
         }
     }
 
+    private static bool CollectMessageVisualIdentity(
+        ChatMessage message,
+        out HashSet<string> presentCallIds,
+        out HashSet<string> presentSourcePaths)
+    {
+        presentCallIds = new HashSet<string>(StringComparer.Ordinal);
+        presentSourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        CollectInjectedCallIds(message.AdditionalProperties, presentCallIds);
+        CollectInjectedCallIds(message.AdditionalProperties, presentSourcePaths);
+
+        bool hasLiveImage = false;
+        if (message.Contents != null)
+        {
+            foreach (var content in message.Contents)
+            {
+                if (content is DataContent dc && dc.HasTopLevelMediaType(VisionDefaults.TopLevelImageMediaType))
+                {
+                    hasLiveImage = true;
+                    var sp = ResolveDataContentSourcePath(dc);
+                    if (!string.IsNullOrWhiteSpace(sp)) presentSourcePaths.Add(sp);
+                    var cid = ResolveDataContentStringProperty(dc, VisionDefaults.PropCallId);
+                    if (!string.IsNullOrWhiteSpace(cid)) presentCallIds.Add(cid);
+                }
+            }
+        }
+
+        return hasLiveImage;
+    }
+
     private static bool IsMatchingPairedVisualUserMessage(
         ChatMessage nextMessage,
         IReadOnlyList<StagedVisualContent> stagedVisuals)
@@ -526,25 +619,14 @@ public sealed class MultimodalToolInjectionChatClient : DelegatingChatClient
         }
 
         bool hasInjectedMarkerProp = HasTrueProperty(nextMessage.AdditionalProperties, VisionDefaults.PropIsInjectedVisual);
-
-        bool hasVisualContent = false;
-        var presentCallIds = new HashSet<string>(StringComparer.Ordinal);
-        var presentSourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        CollectInjectedCallIds(nextMessage.AdditionalProperties, presentCallIds);
-        CollectInjectedCallIds(nextMessage.AdditionalProperties, presentSourcePaths);
+        bool hasVisualContent = CollectMessageVisualIdentity(
+            nextMessage,
+            out var presentCallIds,
+            out var presentSourcePaths);
 
         foreach (var content in nextMessage.Contents)
         {
-            if (content is DataContent dc && dc.HasTopLevelMediaType(VisionDefaults.TopLevelImageMediaType))
-            {
-                hasVisualContent = true;
-                var sp = ResolveDataContentSourcePath(dc);
-                if (!string.IsNullOrWhiteSpace(sp)) presentSourcePaths.Add(sp);
-                var cid = ResolveDataContentStringProperty(dc, VisionDefaults.PropCallId);
-                if (!string.IsNullOrWhiteSpace(cid)) presentCallIds.Add(cid);
-            }
-            else if (content is TextContent tc && !string.IsNullOrWhiteSpace(tc.Text) &&
+            if (content is TextContent tc && !string.IsNullOrWhiteSpace(tc.Text) &&
                      (tc.Text.Contains("[Visual Attachment:", StringComparison.Ordinal) ||
                       tc.Text.Contains("[Visual attachment '", StringComparison.Ordinal) ||
                       tc.Text.Contains(VisionDefaults.EvictedImageMarkerPrefix, StringComparison.Ordinal) ||

@@ -46,4 +46,4 @@ queue.Stage(normalized.ToStagedVisualContent("screenshots/ui.png", callId));
 
 ## License Note
 
-This wrapper package is licensed under the [MIT License](../../LICENSE). It depends on `SixLabors.ImageSharp`, which is licensed under the **Six Labors Split License** (Apache 2.0 for eligible open-source / non-commercial use, or commercial license depending on your organization).
+This wrapper package is licensed under the [MIT License](https://github.com/jetelain/PmadAI/blob/main/LICENSE). It depends on `SixLabors.ImageSharp`, which is licensed under the **Six Labors Split License** (Apache 2.0 for eligible open-source / non-commercial use, or commercial license depending on your organization).

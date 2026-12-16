@@ -253,6 +253,24 @@ public sealed class MultimodalAttachmentQueue : IMultimodalAttachmentQueue
         }
     }
 
+    private void PruneToRetained(IReadOnlySet<string> retainedCallIds, IReadOnlySet<string> retainedSourcePaths)
+    {
+        lock (_lock)
+        {
+            foreach (var key in _byCallId.Keys.Where(k => !retainedCallIds.Contains(k)).ToList())
+            {
+                _byCallId.Remove(key);
+            }
+
+            foreach (var key in _bySourcePath.Keys.Where(k => !retainedSourcePaths.Contains(k)).ToList())
+            {
+                _bySourcePath.Remove(key);
+            }
+
+            _unkeyedQueue.RemoveAll(v => !retainedSourcePaths.Contains(v.SourcePath));
+        }
+    }
+
     public void Clear()
     {
         lock (_lock)
@@ -270,13 +288,41 @@ public sealed class MultimodalAttachmentQueue : IMultimodalAttachmentQueue
         ArgumentNullException.ThrowIfNull(queue);
         ArgumentNullException.ThrowIfNull(includedMessages);
 
-        var retainedCallIds = includedMessages
-            .SelectMany(m => m.Contents ?? Array.Empty<AIContent>())
-            .OfType<FunctionResultContent>()
-            .Select(frc => frc.CallId)
-            .Where(cid => !string.IsNullOrWhiteSpace(cid))
-            .Select(cid => cid!)
-            .ToHashSet(StringComparer.Ordinal);
+        var messagesList = includedMessages as IList<ChatMessage> ?? includedMessages.ToList();
+        var retainedCallIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var msg in messagesList)
+        {
+            if (msg.Contents == null) continue;
+            foreach (var frc in msg.Contents.OfType<FunctionResultContent>())
+            {
+                if (!string.IsNullOrWhiteSpace(frc.CallId))
+                {
+                    retainedCallIds.Add(frc.CallId);
+                }
+            }
+        }
+
+        if (queue is MultimodalAttachmentQueue concreteQueue)
+        {
+            var retainedSourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var msg in messagesList)
+            {
+                if (msg.Contents == null) continue;
+                foreach (var frc in msg.Contents.OfType<FunctionResultContent>())
+                {
+                    if (string.IsNullOrWhiteSpace(frc.CallId) &&
+                        concreteQueue.IsLoadedImageToolResult(frc.Result?.ToString(), out var parsedPath) &&
+                        !string.IsNullOrWhiteSpace(parsedPath))
+                    {
+                        retainedSourcePaths.Add(parsedPath);
+                    }
+                }
+            }
+
+            concreteQueue.PruneToRetained(retainedCallIds, retainedSourcePaths);
+            return;
+        }
+
         queue.PruneToRetainedCallIds(retainedCallIds);
     }
 

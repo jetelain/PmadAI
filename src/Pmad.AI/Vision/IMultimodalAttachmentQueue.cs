@@ -56,6 +56,9 @@ public interface IMultimodalAttachmentQueue
         IReadOnlyList<ChatMessage> includedMessages,
         int startMessageIndex = 0);
 
+    /// <summary>
+    /// Retains keyed entries matching <paramref name="retainedCallIds"/> and clears unkeyed entries.
+    /// </summary>
     void PruneToRetainedCallIds(IReadOnlySet<string> retainedCallIds);
 
     void Clear();

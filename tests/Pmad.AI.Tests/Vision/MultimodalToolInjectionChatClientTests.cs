@@ -472,4 +472,71 @@ public class MultimodalToolInjectionChatClientTests
         Assert.Null(client.GetService(typeof(MultimodalToolInjectionChatClient), "custom-key"));
         Assert.Null(client.GetService(typeof(IMultimodalAttachmentQueue), "custom-key"));
     }
+
+    [Fact]
+    public void TransformMessages_DoesNotLetPairedUnkeyedTurnStealNewlyStagedUnkeyedVisuals()
+    {
+        // Case A: re-inspecting the same path ("panels/001.png") with updated bytes v2
+        var queueA = new MultimodalAttachmentQueue();
+        var v1 = new StagedVisualContent(
+            CallId: null,
+            SourcePath: "panels/001.png",
+            MediaType: "image/png",
+            WidthPx: 800,
+            HeightPx: 600,
+            Sha256: new string('1', 64),
+            EstimatedTokens: VisionTokenEstimator.EstimateTokens(800, 600),
+            Data: new byte[] { 0x89, 0x50, 0x4E, 0x47, 1 });
+        queueA.Stage(v1);
+
+        var turn1ResultA = VisionDefaults.FormatLoadedImageToolResult("panels/001.png", 800, 600, "image/png", v1.EstimatedTokens);
+        var turn1HistoryA = new List<ChatMessage>
+        {
+            new(ChatRole.Tool, [new FunctionResultContent(string.Empty, turn1ResultA)])
+        };
+        var afterTurn1A = MultimodalToolInjectionChatClient.TransformMessages(turn1HistoryA, queueA);
+        Assert.Equal(2, afterTurn1A.Count);
+
+        var v2 = v1 with { Sha256 = new string('2', 64), Data = new byte[] { 0x89, 0x50, 0x4E, 0x47, 2 } };
+        queueA.Stage(v2);
+
+        var turn2HistoryA = new List<ChatMessage>(afterTurn1A)
+        {
+            new(ChatRole.Tool, [new FunctionResultContent(string.Empty, turn1ResultA)])
+        };
+        var afterTurn2A = MultimodalToolInjectionChatClient.TransformMessages(turn2HistoryA, queueA);
+
+        Assert.Equal(4, afterTurn2A.Count);
+        var turn1DcA = Assert.Single(afterTurn2A[1].Contents.OfType<DataContent>());
+        Assert.Equal(v1.Sha256, turn1DcA.AdditionalProperties?[VisionDefaults.PropSha256]);
+        var turn2DcA = Assert.Single(afterTurn2A[3].Contents.OfType<DataContent>());
+        Assert.Equal(v2.Sha256, turn2DcA.AdditionalProperties?[VisionDefaults.PropSha256]);
+
+        // Case B: custom prefix ("Image ready") with no quoted path
+        var queueB = new MultimodalAttachmentQueue("Image ready");
+        var customV1 = v1 with { SourcePath = "panels/custom1.png" };
+        queueB.Stage(customV1);
+
+        var turn1HistoryB = new List<ChatMessage>
+        {
+            new(ChatRole.Tool, [new FunctionResultContent(string.Empty, "Image ready")])
+        };
+        var afterTurn1B = MultimodalToolInjectionChatClient.TransformMessages(turn1HistoryB, queueB);
+        Assert.Equal(2, afterTurn1B.Count);
+
+        var customV2 = v2 with { SourcePath = "panels/custom2.png" };
+        queueB.Stage(customV2);
+
+        var turn2HistoryB = new List<ChatMessage>(afterTurn1B)
+        {
+            new(ChatRole.Tool, [new FunctionResultContent(string.Empty, "Image ready")])
+        };
+        var afterTurn2B = MultimodalToolInjectionChatClient.TransformMessages(turn2HistoryB, queueB);
+
+        Assert.Equal(4, afterTurn2B.Count);
+        var turn1DcB = Assert.Single(afterTurn2B[1].Contents.OfType<DataContent>());
+        Assert.Equal("panels/custom1.png", turn1DcB.AdditionalProperties?[VisionDefaults.PropSourcePath]);
+        var turn2DcB = Assert.Single(afterTurn2B[3].Contents.OfType<DataContent>());
+        Assert.Equal("panels/custom2.png", turn2DcB.AdditionalProperties?[VisionDefaults.PropSourcePath]);
+    }
 }

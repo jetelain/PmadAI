@@ -157,80 +157,11 @@ public sealed class PassThroughVisionImageNormalizer : IVisionImageNormalizer
         string logicalSourcePath,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(logicalSourcePath);
-
-        if (!File.Exists(filePath))
-        {
-            throw new FileNotFoundException($"Image file not found: '{logicalSourcePath}'.", filePath);
-        }
-
-        byte[] rawBytes;
-        await using (var stream = new FileStream(
-            filePath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            bufferSize: 4096,
-            useAsync: true))
-        {
-            if (stream.CanSeek && stream.Length > _options.MaxImageBytes)
-            {
-                throw new VisionImageException(
-                    logicalSourcePath,
-                    $"Image '{logicalSourcePath}' ({VisionDefaults.FormatByteSize(stream.Length)}) exceeds maximum allowed vision image size of {VisionDefaults.FormatByteSize(_options.MaxImageBytes)}.");
-            }
-
-            rawBytes = await ReadBoundedBytesAsync(stream, _options.MaxImageBytes, logicalSourcePath, cancellationToken).ConfigureAwait(false);
-        }
-
-        var extension = Path.GetExtension(filePath);
-        if (string.IsNullOrWhiteSpace(extension))
-        {
-            extension = Path.GetExtension(logicalSourcePath);
-        }
+        var (rawBytes, extension) = await VisionDefaults
+            .ReadBoundedImageFileAsync(filePath, _options.MaxImageBytes, logicalSourcePath, cancellationToken)
+            .ConfigureAwait(false);
 
         return NormalizeBytes(rawBytes, extension, logicalSourcePath);
-    }
-
-    private static async Task<byte[]> ReadBoundedBytesAsync(
-        Stream stream,
-        long maxBytes,
-        string logicalSourcePath,
-        CancellationToken cancellationToken)
-    {
-        int capacity = stream.CanSeek && stream.Length > 0 && stream.Length <= Math.Min(maxBytes, Array.MaxLength)
-            ? (int)stream.Length
-            : 0;
-        using var ms = new MemoryStream(capacity);
-        var buffer = new byte[81920];
-        long totalRead = 0;
-
-        while (true)
-        {
-            int bytesRead = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (bytesRead == 0)
-            {
-                break;
-            }
-
-            totalRead += bytesRead;
-            if (totalRead > maxBytes)
-            {
-                throw new VisionImageException(
-                    logicalSourcePath,
-                    $"Image '{logicalSourcePath}' ({VisionDefaults.FormatByteSize(totalRead)}+) exceeds maximum allowed vision image size of {VisionDefaults.FormatByteSize(maxBytes)}.");
-            }
-
-            ms.Write(buffer, 0, bytesRead);
-        }
-
-        if (totalRead == 0)
-        {
-            throw new VisionImageException(logicalSourcePath, $"Image '{logicalSourcePath}' is empty.");
-        }
-
-        return ms.ToArray();
     }
 
     public NormalizedVisionImage NormalizeBytes(

@@ -9,6 +9,7 @@ using Pmad.AI.Healing;
 using Pmad.AI.Tools;
 using Pmad.AI.Transcripts;
 using Pmad.AI.Vision;
+using Pmad.AI.Vision.ImageSharp;
 
 namespace Pmad.AI.AotSmokeTest;
 
@@ -373,6 +374,25 @@ public static class Program
             }
         }
         Console.WriteLine("✓ Pmad.AI.Vision pipeline and VisionTool verified");
+
+        // 8c. ImageSharpVisionImageNormalizer AOT check
+        byte[] validTinyPng = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");
+        var imageSharpNormalizer = new ImageSharpVisionImageNormalizer();
+        var imageSharpNormalized = imageSharpNormalizer.NormalizeBytes(validTinyPng, ".png", "tiny.png");
+        if (imageSharpNormalized.WidthPx != 1 ||
+            imageSharpNormalized.HeightPx != 1 ||
+            !string.Equals(imageSharpNormalized.MediaType, VisionDefaults.MediaTypePng, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("ImageSharpVisionImageNormalizer.NormalizeBytes returned unexpected metadata in AOT");
+        }
+        var thumb = imageSharpNormalizer.TryCreateThumbnailBytes(validTinyPng);
+        if (thumb is null ||
+            !string.Equals(thumb.Value.MediaType, VisionDefaults.MediaTypePng, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("ImageSharpVisionImageNormalizer.TryCreateThumbnailBytes failed in AOT");
+        }
+        Console.WriteLine("✓ Pmad.AI.Vision.ImageSharp normalizer verified");
 
         Console.WriteLine("[AOT Smoke Test] ALL AOT CHECKS PASSED SUCCESSFULLY!");
         return 0;

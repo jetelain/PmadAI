@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Pmad.AI\Pmad.AI.csproj" />
+    <ProjectReference Include="..\..\src\Pmad.AI.Vision.ImageSharp\Pmad.AI.Vision.ImageSharp.csproj" />
   </ItemGroup>
 
 </Project>

@@ -87,7 +87,7 @@ public static class VisionDefaults
         return (targetW, targetH);
     }
 
-    internal static string FormatByteSize(long bytes)
+    public static string FormatByteSize(long bytes)
     {
         const long OneKilobyte = 1024L;
         const long OneMegabyte = 1024L * 1024;
@@ -107,6 +107,93 @@ public static class VisionDefaults
         }
 
         return string.Create(CultureInfo.InvariantCulture, $"{bytes} bytes");
+    }
+
+    public static async Task<(byte[] Bytes, string? Extension)> ReadBoundedImageFileAsync(
+        string filePath,
+        long maxBytes,
+        string logicalSourcePath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(logicalSourcePath);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+
+        if (!File.Exists(filePath))
+        {
+            throw new FileNotFoundException($"Image file not found: '{logicalSourcePath}'.", filePath);
+        }
+
+        byte[] rawBytes;
+        await using (var stream = new FileStream(
+            filePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 4096,
+            useAsync: true))
+        {
+            if (stream.CanSeek && stream.Length > maxBytes)
+            {
+                throw new VisionImageException(
+                    logicalSourcePath,
+                    $"Image '{logicalSourcePath}' ({FormatByteSize(stream.Length)}) exceeds maximum allowed vision image size of {FormatByteSize(maxBytes)}.");
+            }
+
+            rawBytes = await ReadBoundedImageBytesAsync(stream, maxBytes, logicalSourcePath, cancellationToken).ConfigureAwait(false);
+        }
+
+        var extension = Path.GetExtension(filePath);
+        if (string.IsNullOrWhiteSpace(extension))
+        {
+            extension = Path.GetExtension(logicalSourcePath);
+        }
+
+        return (rawBytes, extension);
+    }
+
+    public static async Task<byte[]> ReadBoundedImageBytesAsync(
+        Stream stream,
+        long maxBytes,
+        string logicalSourcePath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentException.ThrowIfNullOrWhiteSpace(logicalSourcePath);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+
+        int capacity = stream.CanSeek && stream.Length > 0 && stream.Length <= Math.Min(maxBytes, Array.MaxLength)
+            ? (int)stream.Length
+            : 0;
+        using var ms = new MemoryStream(capacity);
+        var buffer = new byte[81920];
+        long totalRead = 0;
+
+        while (true)
+        {
+            int bytesRead = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (bytesRead == 0)
+            {
+                break;
+            }
+
+            totalRead += bytesRead;
+            if (totalRead > maxBytes)
+            {
+                throw new VisionImageException(
+                    logicalSourcePath,
+                    $"Image '{logicalSourcePath}' ({FormatByteSize(totalRead)}+) exceeds maximum allowed vision image size of {FormatByteSize(maxBytes)}.");
+            }
+
+            ms.Write(buffer, 0, bytesRead);
+        }
+
+        if (totalRead == 0)
+        {
+            throw new VisionImageException(logicalSourcePath, $"Image '{logicalSourcePath}' is empty.");
+        }
+
+        return ms.ToArray();
     }
 
     public static string ComputeSha256Hex(ReadOnlySpan<byte> bytes) =>
