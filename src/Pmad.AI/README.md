@@ -70,6 +70,12 @@ Targeting `.NET 10.0` with `<IsAotCompatible>true</IsAotCompatible>`, `Pmad.AI` 
 - **Zero-Allocation Heuristic Token Estimator (`HeuristicTokenEstimator`)**:
   - Fast blended token approximations operating over `ReadOnlySpan<char>` with zero heap allocation.
 
+- **Zero-KV-Loss Multimodal Vision (`Pmad.AI.Vision`)**:
+  - `MultimodalToolInjectionChatClient` (registered via `.UseMultimodalToolInjection(queue)`): deterministically injects staged tool images in a paired `ChatRole.User` message after contiguous `ChatRole.Tool` runs while preserving KV-cache prefix stability and enforcing a sliding active image window (`MaxImagesInActiveWindow`).
+  - `ImageHeaderInspector` & `VisionTokenEstimator`: zero-dependency, Native AOT-safe magic-byte and dimension parsing (PNG, JPEG, WebP, GIF) and tile-based vision token budgeting.
+  - `IVisionImageNormalizer` & `PassThroughVisionImageNormalizer`: validation/normalization abstraction (pair with `Pmad.AI.Vision.ImageSharp` for aspect-preserving downscaling).
+  - `VisionTool` & `IVisionImageSourceResolver` (`WorkspaceVisionImageSourceResolver`): Native AOT-safe `AIFunction` supporting both in-loop zero-KV-loss staging and delegated fallback inspection.
+
 ---
 
 ## Installation
@@ -86,13 +92,14 @@ dotnet add package Pmad.AI
 
 | Namespace | Responsibility | Primary Types |
 | :--- | :--- | :--- |
-| **`Pmad.AI`** | Root pipeline registration & middleware extensions | `UseToolCallHealing`, `UseToolLoopCircuitBreaker`, `UseThinkingTraceCompaction`, `UseToolResultCompaction`, `UseLenientToolDispatch`, `UseVerbatimTranscript` |
+| **`Pmad.AI`** | Root pipeline registration & middleware extensions | `UseToolCallHealing`, `UseToolLoopCircuitBreaker`, `UseThinkingTraceCompaction`, `UseToolResultCompaction`, `UseLenientToolDispatch`, `UseVerbatimTranscript`, `UseMultimodalToolInjection` |
 | **`Pmad.AI.Tools`** | Tool dispatching, aliasing, translations, and attributes | `LenientToolDispatcher`, `ToolMapping`, `ToolTranslation`, `[ToolAlias]`, `[ToolParameterAlias]`, `[ToolTranslation]` |
 | **`Pmad.AI.Healing`** | Payload healing and protocol repair for local/open-weights models | `ToolCallHealingTransform`, `ToolCallHealingChatClient`, `StreamingHealingMode` |
-| **`Pmad.AI.Guardrails`** | Execution loop breaker and shell security validation | `ToolLoopCircuitBreaker`, `ToolLoopCircuitBreakerChatClient`, `ReadOnlyCommandValidator`, `CommandValidationRule`, `ShellDialect` |
+| **`Pmad.AI.Guardrails`** | Execution loop breaker, shell security validation, and workspace path confinement | `ToolLoopCircuitBreaker`, `ToolLoopCircuitBreakerChatClient`, `ReadOnlyCommandValidator`, `CommandValidationRule`, `ShellDialect`, `WorkspacePathGuard` |
 | **`Pmad.AI.Compaction`** | Context window history compaction and speculative summarization | `ICompactionOptions`, `ToolResultCompactor`, `ThinkingTraceCompactor`, `ThinkingTraceCompactionChatClient`, `ISpeculativeSummarizer`, `OllamaSpeculativeSummarizer`, `OllamaApiClient` |
 | **`Pmad.AI.Transcripts`** | Audit-grade Markdown transcript logging | `VerbatimTranscriptChatClient`, `VerbatimTranscriptOptions` |
 | **`Pmad.AI.Tokens`** | Fast zero-allocation token estimation | `HeuristicTokenEstimator` |
+| **`Pmad.AI.Vision`** | Zero-KV-loss multimodal tool injection, vision tool, header inspection, and token budgeting | `VisionTool`, `IVisionImageSourceResolver`, `MultimodalToolInjectionChatClient`, `MultimodalAttachmentQueue`, `ImageHeaderInspector`, `VisionTokenEstimator`, `PassThroughVisionImageNormalizer` |
 
 ---
 

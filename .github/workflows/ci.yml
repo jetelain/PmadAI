@@ -46,7 +46,9 @@ jobs:
 
       - name: Build
         run: dotnet build -c Release --no-restore -p:Version=${{ env.VERSION }}
-
+        env:
+          SixLaborsLicenseKey: ${{secrets.SixLaborsLicenseKey}}
+          
       - name: Test
         run: dotnet test -c Release --no-build
 
