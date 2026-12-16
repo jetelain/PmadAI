@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
@@ -7,6 +8,8 @@ using Pmad.AI.Guardrails;
 using Pmad.AI.Healing;
 using Pmad.AI.Tools;
 using Pmad.AI.Transcripts;
+using Pmad.AI.Vision;
+using Pmad.AI.Vision.ImageSharp;
 
 namespace Pmad.AI.AotSmokeTest;
 
@@ -293,6 +296,103 @@ public static class Program
         _ = summarizer.TryGetSummary("session-aot", "key-1", out _);
         summarizer.EvictSession("session-aot");
         Console.WriteLine("✓ OllamaSpeculativeSummarizer verified");
+
+        // 8. Multimodal Vision pipeline (Pmad.AI.Vision) AOT check
+        var pngHeader = new byte[24];
+        byte[] pngSig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        pngSig.CopyTo(pngHeader, 0);
+        "IHDR"u8.CopyTo(pngHeader.AsSpan(12));
+        BinaryPrimitives.WriteUInt32BigEndian(pngHeader.AsSpan(16), 800);
+        BinaryPrimitives.WriteUInt32BigEndian(pngHeader.AsSpan(20), 600);
+
+        if (!ImageHeaderInspector.TryInspect(pngHeader, out var headerInfo) || headerInfo.WidthPx != 800)
+        {
+            throw new InvalidOperationException("ImageHeaderInspector failed in AOT");
+        }
+        var passThroughNormalizer = new PassThroughVisionImageNormalizer();
+        var normalizedImg = passThroughNormalizer.NormalizeBytes(pngHeader, ".png", "smoke.png");
+        if (VisionTokenEstimator.EstimateTokens(normalizedImg.WidthPx, normalizedImg.HeightPx) <= 0)
+        {
+            throw new InvalidOperationException("VisionTokenEstimator failed in AOT");
+        }
+        var visionQueue = new MultimodalAttachmentQueue();
+        visionQueue.Stage(normalizedImg.ToStagedVisualContent("smoke.png", "call_vis_1"));
+        using var visionClient = new ChatClientBuilder(mockInner)
+            .UseMultimodalToolInjection(visionQueue)
+            .Build();
+        var visionResp = await visionClient.GetResponseAsync([
+            new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("call_vis_1", "vision")]),
+            new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call_vis_1", VisionDefaults.FormatLoadedImageToolResult("smoke.png", 800, 600, "image/png", normalizedImg.EstimatedTokens))])
+        ]);
+        if (visionResp.Messages.Count == 0)
+        {
+            throw new InvalidOperationException("MultimodalToolInjectionChatClient returned empty response in AOT");
+        }
+
+        // 8b. VisionTool with WorkspaceVisionImageSourceResolver + LenientToolDispatcher in AOT
+        var visionTempDir = Path.Combine(Path.GetTempPath(), $"aot_smoke_vision_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(visionTempDir);
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Combine(visionTempDir, "panel.png"), pngHeader);
+            var workspaceResolver = new WorkspaceVisionImageSourceResolver(visionTempDir);
+            var aotVisionTool = new VisionTool(workspaceResolver, visionQueue);
+
+            var visionDispatcher = new LenientToolDispatcher(new ToolDispatcherConfiguration
+            {
+                Tools =
+                {
+                    ["vision"] = new ToolMapping
+                    {
+                        Aliases = ["inspect_image"],
+                        ParameterAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["file"] = "path"
+                        }
+                    }
+                }
+            });
+            visionDispatcher.RegisterTool(aotVisionTool);
+            visionDispatcher.Validate(throwOnError: true);
+
+            var lenientVisionTool = aotVisionTool.AsLenient(visionDispatcher);
+            var toolOutput = await lenientVisionTool.InvokeAsync(new AIFunctionArguments
+            {
+                ["file"] = "panel.png",
+                ["question"] = "Verify panel"
+            });
+            if (toolOutput?.ToString()?.StartsWith(VisionDefaults.DefaultLoadedImageToolResultPrefix, StringComparison.Ordinal) != true)
+            {
+                throw new InvalidOperationException($"VisionTool returned unexpected result in AOT: {toolOutput}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(visionTempDir))
+            {
+                Directory.Delete(visionTempDir, true);
+            }
+        }
+        Console.WriteLine("✓ Pmad.AI.Vision pipeline and VisionTool verified");
+
+        // 8c. ImageSharpVisionImageNormalizer AOT check
+        byte[] validTinyPng = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");
+        var imageSharpNormalizer = new ImageSharpVisionImageNormalizer();
+        var imageSharpNormalized = imageSharpNormalizer.NormalizeBytes(validTinyPng, ".png", "tiny.png");
+        if (imageSharpNormalized.WidthPx != 1 ||
+            imageSharpNormalized.HeightPx != 1 ||
+            !string.Equals(imageSharpNormalized.MediaType, VisionDefaults.MediaTypePng, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("ImageSharpVisionImageNormalizer.NormalizeBytes returned unexpected metadata in AOT");
+        }
+        var thumb = imageSharpNormalizer.TryCreateThumbnailBytes(validTinyPng);
+        if (thumb is null ||
+            !string.Equals(thumb.Value.MediaType, VisionDefaults.MediaTypePng, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("ImageSharpVisionImageNormalizer.TryCreateThumbnailBytes failed in AOT");
+        }
+        Console.WriteLine("✓ Pmad.AI.Vision.ImageSharp normalizer verified");
 
         Console.WriteLine("[AOT Smoke Test] ALL AOT CHECKS PASSED SUCCESSFULLY!");
         return 0;

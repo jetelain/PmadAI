@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Pmad.AI.Vision.ImageSharp</RootNamespace>
+    <Authors>Julien Etelain</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Description>SixLabors.ImageSharp-backed multimodal vision image normalizer and thumbnail generator for Pmad.AI, providing decompression-bomb protection and aspect-preserving downscaling.</Description>
+    <PackageProjectUrl>https://github.com/jetelain/PmadAI</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/jetelain/PmadAI</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SixLabors.ImageSharp" Version="4.1.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Pmad.AI\Pmad.AI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pmad.AI.Vision.ImageSharp.Tests" />
+  </ItemGroup>
+
+</Project>

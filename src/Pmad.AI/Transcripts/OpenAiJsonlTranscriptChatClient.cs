@@ -7,6 +7,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
+using Pmad.AI.Vision;
 
 namespace Pmad.AI.Transcripts;
 
@@ -387,7 +388,7 @@ public class OpenAiJsonlTranscriptChatClient : DelegatingChatClient, IAsyncDispo
             {
                 writer.WriteStartObject();
                 writer.WriteString("role", "user");
-                writer.WriteString("content", Redact(msg.Text ?? string.Empty));
+                writer.WriteString("content", Redact(MultimodalToolInjectionChatClient.FormatUserMessageContentWithImageSummaries(msg)));
                 writer.WriteEndObject();
             }
             else if (msg.Role == ChatRole.Assistant)

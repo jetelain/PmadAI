@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 using Pmad.AI.Compaction;
+using Pmad.AI.Vision;
 
 namespace Pmad.AI.Transcripts;
 
@@ -324,7 +325,7 @@ public class VerbatimTranscriptChatClient : DelegatingChatClient, IAsyncDisposab
                         state.TurnCounter,
                         DateTimeOffset.UtcNow,
                         ChatRole.User,
-                        Redact(msg.Text ?? string.Empty),
+                        Redact(MultimodalToolInjectionChatClient.FormatUserMessageContentWithImageSummaries(msg)),
                         null,
                         null,
                         null,
