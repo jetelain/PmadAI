@@ -25,6 +25,10 @@ public class ReasoningModelClassifierTests
     [InlineData("o1-preview", false)]
     [InlineData("gpt-4o-mini", false)]
     [InlineData("llama3.1", false)]
+    [InlineData("my-reasoning-gateway/gpt-4o", false)]
+    [InlineData("my-thinking-proxy/llama3", false)]
+    [InlineData("r1-proxy/gpt-4o", false)]
+    [InlineData("deepseek/deepseek-r1", true)]
     public void IsReasoningModelName_MatchesFamiliesAndExclusions(string modelId, bool expected)
     {
         Assert.Equal(expected, ReasoningModelClassifier.IsReasoningModelName(modelId));
@@ -45,6 +49,9 @@ public class ReasoningModelClassifierTests
     [InlineData("openai/gpt-5.2-chat", false)]
     [InlineData("gpt-4o", false)]
     [InlineData("deepseek-r1", false)]
+    [InlineData("o1-proxy/gpt-4o", false)]
+    [InlineData("gpt-5-gateway/gpt-4o", false)]
+    [InlineData("openai/o3-mini", true)]
     public void IsTemperatureRestrictedModelName_MatchesExpectedFamilies(string modelId, bool expected)
     {
         Assert.Equal(expected, ReasoningModelClassifier.IsTemperatureRestrictedModelName(modelId));
@@ -84,5 +91,14 @@ public class ReasoningModelClassifierTests
     public void IsGeminiThinkingModelName_MatchesThinkingModelsExcludingImageModels(string modelId, bool expected)
     {
         Assert.Equal(expected, ReasoningModelClassifier.IsGeminiThinkingModelName(modelId));
+    }
+
+    [Theory]
+    [InlineData("anthropic/claude-sonnet-4", true)]
+    [InlineData("claude-3-7-sonnet", true)]
+    [InlineData("claude-proxy/gpt-4o", false)]
+    public void IsAnthropicClaudeModelName_StripsProviderPrefix(string modelId, bool expected)
+    {
+        Assert.Equal(expected, ReasoningModelClassifier.IsAnthropicClaudeModelName(modelId));
     }
 }

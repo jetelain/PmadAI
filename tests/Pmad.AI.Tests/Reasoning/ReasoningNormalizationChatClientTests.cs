@@ -381,6 +381,157 @@ public class ReasoningNormalizationChatClientTests
         Assert.Equal("answer", Assert.Single(response.Messages[1].Contents.OfType<TextContent>()).Text);
     }
 
+    [Fact]
+    public async Task NonStreaming_ExtractsRawReasoningForAllAssistantMessages_AndIgnoresNonAssistant()
+    {
+        var userMsg = new ChatMessage(ChatRole.User, [new TextContent("Prompt")]) { RawRepresentation = "match:user-ignored" };
+        var assistant1 = new ChatMessage(ChatRole.Assistant, [new TextContent("First")]) { RawRepresentation = "match:plan-1" };
+        var assistant2 = new ChatMessage(ChatRole.Assistant, [new TextContent("Second")]) { RawRepresentation = "match:plan-2" };
+        var response = new ChatResponse([userMsg, assistant1, assistant2]);
+
+        var inner = new StubChatClient(response);
+        using var client = new ChatClientBuilder(inner)
+            .UseReasoningNormalization(opt =>
+            {
+                opt.RawResponseReasoningExtractor = raw =>
+                    raw is string s && s.StartsWith("match:", StringComparison.Ordinal) ? s["match:".Length..] : null;
+            })
+            .Build();
+
+        var result = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        Assert.Empty(result.Messages[0].Contents.OfType<TextReasoningContent>());
+        Assert.Equal("plan-1", Assert.Single(result.Messages[1].Contents.OfType<TextReasoningContent>()).Text);
+        Assert.Equal("plan-2", Assert.Single(result.Messages[2].Contents.OfType<TextReasoningContent>()).Text);
+
+        var onlyNonAssistant = new ChatResponse([new ChatMessage(ChatRole.Tool, [new TextContent("Tool output")])])
+        {
+            RawRepresentation = "match:orphan"
+        };
+        var nonAssistantInner = new StubChatClient(onlyNonAssistant);
+        using var nonAssistantClient = new ChatClientBuilder(nonAssistantInner)
+            .UseReasoningNormalization(opt =>
+            {
+                opt.RawResponseReasoningExtractor = raw =>
+                    raw is string s && s.StartsWith("match:", StringComparison.Ordinal) ? s["match:".Length..] : null;
+            })
+            .Build();
+
+        var nonAssistantResult = await nonAssistantClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        Assert.Empty(nonAssistantResult.Messages[0].Contents.OfType<TextReasoningContent>());
+        Assert.Equal(2, nonAssistantResult.Messages.Count);
+        Assert.Equal(ChatRole.Assistant, nonAssistantResult.Messages[1].Role);
+        Assert.Equal("orphan", Assert.Single(nonAssistantResult.Messages[1].Contents.OfType<TextReasoningContent>()).Text);
+    }
+
+    [Fact]
+    public async Task NonStreaming_HandlesReadOnlyContentsForNoOpRawPrependAndThinkSplit()
+    {
+        var noOpMsg = new ChatMessage(ChatRole.Assistant, Array.AsReadOnly<AIContent>([new TextContent("Plain")]));
+        var prependMsg = new ChatMessage(ChatRole.Assistant, Array.AsReadOnly<AIContent>([new TextContent("Reply")]))
+        {
+            RawRepresentation = "plan"
+        };
+        var splitMsg = new ChatMessage(ChatRole.Assistant, Array.AsReadOnly<AIContent>([new TextContent("<think>step</think>ok")]));
+
+        Assert.True(noOpMsg.Contents.IsReadOnly);
+        Assert.True(prependMsg.Contents.IsReadOnly);
+        Assert.True(splitMsg.Contents.IsReadOnly);
+
+        var innerNoOp = new StubChatClient(new ChatResponse([noOpMsg]));
+        using var clientNoOp = new ChatClientBuilder(innerNoOp).UseReasoningNormalization().Build();
+        var noOpResult = await clientNoOp.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        Assert.Equal("Plain", Assert.Single(noOpResult.Messages[0].Contents.OfType<TextContent>()).Text);
+
+        var innerPrepend = new StubChatClient(new ChatResponse([prependMsg]));
+        using var clientPrepend = new ChatClientBuilder(innerPrepend)
+            .UseReasoningNormalization(opt => opt.RawResponseReasoningExtractor = raw => raw as string)
+            .Build();
+        var prependResult = await clientPrepend.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        Assert.Equal("plan", Assert.Single(prependResult.Messages[0].Contents.OfType<TextReasoningContent>()).Text);
+        Assert.Equal("Reply", Assert.Single(prependResult.Messages[0].Contents.OfType<TextContent>()).Text);
+
+        var innerSplit = new StubChatClient(new ChatResponse([splitMsg]));
+        using var clientSplit = new ChatClientBuilder(innerSplit).UseReasoningNormalization().Build();
+        var splitResult = await clientSplit.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        Assert.Equal("step", Assert.Single(splitResult.Messages[0].Contents.OfType<TextReasoningContent>()).Text);
+        Assert.Equal("ok", Assert.Single(splitResult.Messages[0].Contents.OfType<TextContent>()).Text);
+    }
+
+    [Fact]
+    public async Task Streaming_PropagatesDroppedInitialHeaderMetadataOntoNextEmittedUpdate()
+    {
+        var createdAt = new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero);
+
+        // Scenario 1: empty TextContent("") chunk 0 followed by fast-path plain text chunk with Role = null
+        var subsequentPlain = new ChatResponseUpdate { Contents = [new TextContent(" world")] };
+        var emptyHeaderInner = new StubChatClient(
+            new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                AuthorName = "bot",
+                ModelId = "m1",
+                ResponseId = "r1",
+                MessageId = "msg1",
+                ConversationId = "conv1",
+                CreatedAt = createdAt,
+                Contents = [new TextContent(string.Empty)]
+            },
+            new ChatResponseUpdate { Contents = [new TextContent("Hello")] },
+            subsequentPlain);
+
+        using var emptyHeaderClient = new ChatClientBuilder(emptyHeaderInner).UseReasoningNormalization().Build();
+        var emptyHeaderUpdates = new List<ChatResponseUpdate>();
+        await foreach (var u in emptyHeaderClient.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            emptyHeaderUpdates.Add(u);
+        }
+
+        Assert.Equal(2, emptyHeaderUpdates.Count);
+        Assert.Equal(ChatRole.Assistant, emptyHeaderUpdates[0].Role);
+        Assert.Equal("bot", emptyHeaderUpdates[0].AuthorName);
+        Assert.Equal("m1", emptyHeaderUpdates[0].ModelId);
+        Assert.Equal("r1", emptyHeaderUpdates[0].ResponseId);
+        Assert.Equal("msg1", emptyHeaderUpdates[0].MessageId);
+        Assert.Equal("conv1", emptyHeaderUpdates[0].ConversationId);
+        Assert.Equal(createdAt, emptyHeaderUpdates[0].CreatedAt);
+        Assert.Equal("Hello", Assert.Single(emptyHeaderUpdates[0].Contents.OfType<TextContent>()).Text);
+        // Subsequent chunk must stay zero-copy
+        Assert.Same(subsequentPlain, emptyHeaderUpdates[1]);
+
+        // Scenario 2: buffered partial "<thi" chunk 0 followed by "nk>plan</think>Hi" with Role = null
+        var bufferedInner = new StubChatClient(
+            new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                AuthorName = "bot2",
+                ModelId = "m2",
+                ResponseId = "r2",
+                MessageId = "msg2",
+                ConversationId = "conv2",
+                CreatedAt = createdAt,
+                Contents = [new TextContent("<thi")]
+            },
+            new ChatResponseUpdate { Contents = [new TextContent("nk>plan</think>Hi")] });
+
+        using var bufferedClient = new ChatClientBuilder(bufferedInner).UseReasoningNormalization().Build();
+        var bufferedUpdates = new List<ChatResponseUpdate>();
+        await foreach (var u in bufferedClient.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            bufferedUpdates.Add(u);
+        }
+
+        var emitted = Assert.Single(bufferedUpdates);
+        Assert.Equal(ChatRole.Assistant, emitted.Role);
+        Assert.Equal("bot2", emitted.AuthorName);
+        Assert.Equal("m2", emitted.ModelId);
+        Assert.Equal("r2", emitted.ResponseId);
+        Assert.Equal("msg2", emitted.MessageId);
+        Assert.Equal("conv2", emitted.ConversationId);
+        Assert.Equal(createdAt, emitted.CreatedAt);
+        Assert.Equal("plan", Assert.Single(emitted.Contents.OfType<TextReasoningContent>()).Text);
+        Assert.Equal("Hi", Assert.Single(emitted.Contents.OfType<TextContent>()).Text);
+    }
+
     private sealed class StubChatClient : IChatClient
     {
         private readonly ChatResponse? _response;

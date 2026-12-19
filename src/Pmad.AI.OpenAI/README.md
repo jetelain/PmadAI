@@ -5,7 +5,7 @@
 ## Features
 
 - **`UseOpenAiReasoningNormalization()`**: Wires `ReasoningNormalizationChatClient` with `OpenAI.Chat` `JsonPatch` extraction for `delta.reasoning`, `message.reasoning`, and `reasoning_content` (deduplicated against existing `TextReasoningContent`), plus cross-chunk `<think>...</think>` parsing when structured reasoning is not active.
-- **`UseOpenAiReasoningOptions(...)`**: Configures `ReasoningOptionsChatClient` with OpenAI-compatible defaults (`GateReasoningOnCapability = true`, `NormalizeEffortForOpenAi = true`, `SuppressUnsupportedTemperature = true`).
+- **`UseOpenAiReasoningOptions(...)`**: Configures `ReasoningOptionsChatClient` with OpenAI-compatible defaults (`GateReasoningOnCapability = true`, `NormalizeEffortForOpenAi = true`, `SuppressUnsupportedTemperature = true`). Because `GateReasoningOnCapability` auto-detects via `ReasoningModelClassifier.IsReasoningModelName`, OpenAI-compatible gateways (e.g., OpenRouter) targeting Gemini or Claude models should set `options.SupportsReasoning = true` (or `options.GateReasoningOnCapability = false`) to forward `ChatOptions.Reasoning`.
 - **`OpenAiUsageMetadataExtractor`**: Reflection-free extraction of cached prompt token counts, input/output token counts, and provider-reported USD call costs (`$.cost`) from `UsageDetails`, `OpenAI.Chat.ChatTokenUsage.Patch`, and raw JSON `usage` properties.
 
 ## Installation

@@ -156,6 +156,8 @@ public class OllamaThinkingEffortMapperTests
             AllowsBooleanFalse: true);
 
         Assert.Equal("high", OllamaThinkingEffortMapper.MapThinkingEffort(ReasoningEffort.Medium, capWithoutMedium));
+        Assert.Equal("high", OllamaThinkingEffortMapper.ResolveReasoningEffort("medium", capWithoutMedium));
+        Assert.Equal("high", OllamaThinkingEffortMapper.BuildThinkValue("medium", capWithoutMedium));
     }
 
     [Theory]

@@ -132,6 +132,30 @@ public class OpenAiReasoningNormalizationTests
     }
 
     [Theory]
+    [InlineData("""{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[]}""", null)]
+    [InlineData("""{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"reasoning":123},"finish_reason":null}]}""", null)]
+    [InlineData("""{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"reasoning":true},"finish_reason":null}]}""", null)]
+    [InlineData("""{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"reasoning":[]},"finish_reason":null}]}""", null)]
+    [InlineData("""{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"reasoning":123,"reasoning_content":"fallback"},"finish_reason":null}]}""", "fallback")]
+    public void Extractor_StreamUpdate_HandlesEmptyChoicesAndPrimitiveNonStringReasoning(string json, string? expected)
+    {
+        var streamUpdate = ModelReaderWriter.Read<StreamingChatCompletionUpdate>(BinaryData.FromString(json))!;
+        Assert.Equal(expected, OpenAiReasoningExtractor.TryExtractFromStreamUpdate(streamUpdate));
+    }
+
+    [Theory]
+    [InlineData("""{"id":"cmpl-1","object":"chat.completion","created":1700000000,"model":"m","choices":[]}""", null)]
+    [InlineData("""{"id":"cmpl-1","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning":123,"content":"ok"},"finish_reason":"stop"}]}""", null)]
+    [InlineData("""{"id":"cmpl-1","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning":true,"content":"ok"},"finish_reason":"stop"}]}""", null)]
+    [InlineData("""{"id":"cmpl-1","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning":[],"content":"ok"},"finish_reason":"stop"}]}""", null)]
+    [InlineData("""{"id":"cmpl-1","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning":[],"reasoning_content":"fallback","content":"ok"},"finish_reason":"stop"}]}""", "fallback")]
+    public void Extractor_Completion_HandlesEmptyChoicesAndPrimitiveNonStringReasoning(string json, string? expected)
+    {
+        var completion = ModelReaderWriter.Read<ChatCompletion>(BinaryData.FromString(json))!;
+        Assert.Equal(expected, OpenAiReasoningExtractor.TryExtractFromCompletion(completion));
+    }
+
+    [Theory]
     [InlineData("""{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"refusal":"Sorry"},"finish_reason":null}]}""", true)]
     [InlineData("""{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"tc1","type":"function","function":{"name":"ping","arguments":"{}"}}]},"finish_reason":null}]}""", true)]
     [InlineData("""{"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}""", true)]

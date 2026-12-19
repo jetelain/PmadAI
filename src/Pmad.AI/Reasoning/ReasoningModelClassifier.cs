@@ -23,14 +23,15 @@ public static class ReasoningModelClassifier
     /// </summary>
     public static bool IsReasoningModelName(string? modelId)
     {
-        if (string.IsNullOrWhiteSpace(modelId) || IsGpt5ChatModelName(modelId) || IsLegacyNonReasoningO1ModelName(modelId))
+        var modelName = ExtractModelName(modelId);
+        if (string.IsNullOrEmpty(modelName) || IsGpt5ChatModelName(modelName) || IsLegacyNonReasoningO1ModelName(modelName))
         {
             return false;
         }
 
         foreach (var marker in SubstringMarkers)
         {
-            if (modelId.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            if (modelName.Contains(marker, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -38,7 +39,7 @@ public static class ReasoningModelClassifier
 
         foreach (var token in TokenMarkers)
         {
-            if (IsTokenMatch(modelId, token))
+            if (IsTokenMatch(modelName, token))
             {
                 return true;
             }
@@ -54,14 +55,15 @@ public static class ReasoningModelClassifier
     /// </summary>
     public static bool IsTemperatureRestrictedModelName(string? modelId)
     {
-        if (string.IsNullOrWhiteSpace(modelId) || IsGpt5ChatModelName(modelId))
+        var modelName = ExtractModelName(modelId);
+        if (string.IsNullOrEmpty(modelName) || IsGpt5ChatModelName(modelName))
         {
             return false;
         }
 
         foreach (var token in TemperatureRestrictedTokenMarkers)
         {
-            if (IsTokenMatch(modelId, token))
+            if (IsTokenMatch(modelName, token))
             {
                 return true;
             }
@@ -75,8 +77,11 @@ public static class ReasoningModelClassifier
     /// (e.g., <c>anthropic/claude-sonnet-4</c>, <c>claude-3-7-sonnet</c>) that disallow
     /// <c>temperature</c> when extended thinking / reasoning is active.
     /// </summary>
-    public static bool IsAnthropicClaudeModelName(string? modelId) =>
-        !string.IsNullOrWhiteSpace(modelId) && IsTokenMatch(modelId, AnthropicClaudeToken);
+    public static bool IsAnthropicClaudeModelName(string? modelId)
+    {
+        var modelName = ExtractModelName(modelId);
+        return !string.IsNullOrEmpty(modelName) && IsTokenMatch(modelName, AnthropicClaudeToken);
+    }
 
     /// <summary>
     /// Returns <see langword="true"/> for Gemini thinking-capable chat models
@@ -84,14 +89,11 @@ public static class ReasoningModelClassifier
     /// </summary>
     public static bool IsGeminiThinkingModelName(string? modelId)
     {
-        if (string.IsNullOrWhiteSpace(modelId))
+        var modelName = ExtractModelName(modelId);
+        if (string.IsNullOrEmpty(modelName))
         {
             return false;
         }
-
-        var trimmed = modelId.Trim();
-        var slashIndex = trimmed.LastIndexOf('/');
-        var modelName = slashIndex >= 0 ? trimmed[(slashIndex + 1)..] : trimmed;
 
         if (modelName.Contains("-image", StringComparison.OrdinalIgnoreCase))
         {
@@ -102,6 +104,18 @@ public static class ReasoningModelClassifier
             || HasVersionPrefix(modelName, "gemini-3")
             || (modelName.Contains("gemini", StringComparison.OrdinalIgnoreCase)
                 && modelName.Contains("thinking", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string ExtractModelName(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = modelId.Trim();
+        var slashIndex = trimmed.LastIndexOf('/');
+        return slashIndex >= 0 ? trimmed[(slashIndex + 1)..] : trimmed;
     }
 
     private static bool HasVersionPrefix(string modelName, string prefix) =>

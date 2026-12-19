@@ -113,6 +113,7 @@ public class ReasoningEffortParserTests
         using var strDoc = JsonDocument.Parse("\" high \"");
         using var nullDoc = JsonDocument.Parse("null");
         using var blankDoc = JsonDocument.Parse("\"   \"");
+        using var mediumDoc = JsonDocument.Parse("\" medium \"");
 
         Assert.Equal("default", ReasoningEffortParser.ResolveEffectiveLabel(new ChatOptions
         {
@@ -135,7 +136,7 @@ public class ReasoningEffortParserTests
             AdditionalProperties = new AdditionalPropertiesDictionary
             {
                 ["think"] = nullDoc.RootElement.Clone(),
-                ["reasoning_effort"] = JsonDocument.Parse("\" medium \"").RootElement.Clone()
+                ["reasoning_effort"] = mediumDoc.RootElement.Clone()
             }
         }));
         Assert.Equal("unknown", ReasoningEffortParser.ResolveEffectiveLabel(new ChatOptions

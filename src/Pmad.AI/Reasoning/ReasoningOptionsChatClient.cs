@@ -57,10 +57,9 @@ public sealed class ReasoningOptionsChatClient : DelegatingChatClient
         }
 
         bool isProviderHookManaged = !_options.PopulateChatOptionsReasoning && _options.ConfigureProviderOptions is not null;
-        var activeEffortForTemp = ((!isProviderHookManaged && _options.GateReasoningOnCapability && !supportsReasoning)
-            || requestedEffort == ReasoningEffort.None)
-            ? null
-            : requestedEffort;
+        var activeEffortForTemp = isProviderHookManaged
+            ? (requestedEffort == ReasoningEffort.None ? null : requestedEffort)
+            : (effectiveEffort == ReasoningEffort.None ? null : effectiveEffort);
 
         bool needsTemperatureSuppression = _options.SuppressUnsupportedTemperature
             && options?.Temperature is not null

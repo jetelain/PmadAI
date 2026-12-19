@@ -84,6 +84,11 @@ public static class OllamaThinkingEffortMapper
             var other => other
         };
 
+        if (requested == "medium")
+        {
+            return ResolveMedium(capability.DefaultLevel, validLevels, orderedLevels);
+        }
+
         if (requested == "high")
         {
             return ResolveHigh(validLevels, orderedLevels);

@@ -297,6 +297,60 @@ public class ReasoningOptionsChatClientTests
         Assert.Equal(0.7f, inner.LastOptions?.Temperature);
     }
 
+    [Fact]
+    public async Task PopulateChatOptionsReasoningFalse_WithoutProviderHook_PreservesClaudeTemperatureAndSuppressesGpt5()
+    {
+        var claudeInner = new CapturingChatClient("anthropic/claude-sonnet-4");
+        using var ungatedClaudeClient = new ChatClientBuilder(claudeInner)
+            .UseReasoningOptions(opt =>
+            {
+                opt.DefaultEffort = ReasoningEffort.Medium;
+                opt.PopulateChatOptionsReasoning = false;
+                opt.GateReasoningOnCapability = false;
+            })
+            .Build();
+
+        await ungatedClaudeClient.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new ChatOptions { Temperature = 0.7f });
+
+        Assert.Null(claudeInner.LastOptions?.Reasoning);
+        Assert.Equal(0.7f, claudeInner.LastOptions?.Temperature);
+
+        using var forcedClaudeClient = new ChatClientBuilder(claudeInner)
+            .UseReasoningOptions(opt =>
+            {
+                opt.DefaultEffort = ReasoningEffort.Medium;
+                opt.PopulateChatOptionsReasoning = false;
+                opt.SupportsReasoning = true;
+            })
+            .Build();
+
+        await forcedClaudeClient.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new ChatOptions { Temperature = 0.7f });
+
+        Assert.Null(claudeInner.LastOptions?.Reasoning);
+        Assert.Equal(0.7f, claudeInner.LastOptions?.Temperature);
+
+        var gpt5Inner = new CapturingChatClient("gpt-5");
+        using var gpt5Client = new ChatClientBuilder(gpt5Inner)
+            .UseReasoningOptions(opt =>
+            {
+                opt.DefaultEffort = ReasoningEffort.Medium;
+                opt.PopulateChatOptionsReasoning = false;
+                opt.GateReasoningOnCapability = false;
+            })
+            .Build();
+
+        await gpt5Client.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new ChatOptions { Temperature = 0.7f });
+
+        Assert.Null(gpt5Inner.LastOptions?.Reasoning);
+        Assert.Null(gpt5Inner.LastOptions?.Temperature);
+    }
+
     private sealed class CapturingChatClient : IChatClient
     {
         private readonly ChatClientMetadata _metadata;

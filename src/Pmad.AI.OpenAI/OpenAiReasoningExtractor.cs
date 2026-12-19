@@ -76,11 +76,6 @@ public static class OpenAiReasoningExtractor
 #pragma warning disable SCME0001
     private static string? TryReadStringFromPatch(ref JsonPatch patch, ReadOnlySpan<byte> jsonPath)
     {
-        if (patch.TryGetValue(jsonPath, out string? value) && !string.IsNullOrEmpty(value))
-        {
-            return value;
-        }
-
         if (patch.TryGetJson(jsonPath, out var jsonBytes) && !jsonBytes.IsEmpty)
         {
             try
@@ -91,11 +86,26 @@ public static class OpenAiReasoningExtractor
                     var str = doc.RootElement.GetString();
                     return string.IsNullOrEmpty(str) ? null : str;
                 }
+
+                return null;
             }
             catch (JsonException)
             {
                 // Ignore malformed non-string reasoning metadata in provider patch.
+                return null;
             }
+        }
+
+        try
+        {
+            if (patch.TryGetValue(jsonPath, out string? value) && !string.IsNullOrEmpty(value))
+            {
+                return value;
+            }
+        }
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException or JsonException)
+        {
+            // Ignore non-string reasoning metadata in provider patch.
         }
 
         return null;

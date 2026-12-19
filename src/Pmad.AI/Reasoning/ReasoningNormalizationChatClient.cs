@@ -56,18 +56,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
             {
                 if (!state.HasStructuredReasoning && state.Parser.Flush() is { } pending && !string.IsNullOrEmpty(pending.Text))
                 {
-                    yield return new ChatResponseUpdate
-                    {
-                        Role = ChatRole.Assistant,
-                        ModelId = lastModelId,
-                        ResponseId = lastResponseId,
-                        Contents =
-                        [
-                            pending.IsReasoning
-                                ? new TextReasoningContent(pending.Text)
-                                : new TextContent(pending.Text)
-                        ]
-                    };
+                    yield return BuildFlushedUpdate(pending, state, lastModelId, lastResponseId);
                 }
 
                 yield return update;
@@ -86,19 +75,34 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
 
         if (!state.HasStructuredReasoning && state.Parser.Flush() is { } flushed && !string.IsNullOrEmpty(flushed.Text))
         {
-            yield return new ChatResponseUpdate
-            {
-                Role = ChatRole.Assistant,
-                ModelId = lastModelId,
-                ResponseId = lastResponseId,
-                Contents =
-                [
-                    flushed.IsReasoning
-                        ? new TextReasoningContent(flushed.Text)
-                        : new TextContent(flushed.Text)
-                ]
-            };
+            yield return BuildFlushedUpdate(flushed, state, lastModelId, lastResponseId);
         }
+    }
+
+    private static ChatResponseUpdate BuildFlushedUpdate(
+        (string Text, bool IsReasoning) flushed,
+        StreamNormalizationState state,
+        string? lastModelId,
+        string? lastResponseId)
+    {
+        var update = new ChatResponseUpdate
+        {
+            Role = state.PendingRole ?? ChatRole.Assistant,
+            AuthorName = state.PendingAuthorName,
+            ModelId = state.PendingModelId ?? lastModelId,
+            ResponseId = state.PendingResponseId ?? lastResponseId,
+            MessageId = state.PendingMessageId,
+            ConversationId = state.PendingConversationId,
+            CreatedAt = state.PendingCreatedAt,
+            Contents =
+            [
+                flushed.IsReasoning
+                    ? new TextReasoningContent(flushed.Text)
+                    : new TextContent(flushed.Text)
+            ]
+        };
+        state.ClearPendingHeader();
+        return update;
     }
 
     private void NormalizeResponse(ChatResponse? response)
@@ -109,46 +113,41 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         }
 
         bool hasExistingReasoning = response.Messages != null && response.Messages.Any(HasNonEmptyAssistantReasoningContent);
-        if (!hasExistingReasoning && _options.RawResponseReasoningExtractor != null)
+        if (_options.RawResponseReasoningExtractor != null)
         {
-            ChatMessage? matchedMessage = null;
-            string? patchReasoning = response.RawRepresentation != null
-                ? _options.RawResponseReasoningExtractor(response.RawRepresentation)
-                : null;
-
-            if (string.IsNullOrEmpty(patchReasoning) && response.Messages != null)
+            if (!hasExistingReasoning && response.RawRepresentation != null)
             {
-                foreach (var message in response.Messages)
+                var responsePatchReasoning = _options.RawResponseReasoningExtractor(response.RawRepresentation);
+                if (!string.IsNullOrEmpty(responsePatchReasoning))
                 {
-                    if (message?.RawRepresentation == null)
+                    var firstAssistant = response.Messages?.FirstOrDefault(m => m?.Role == ChatRole.Assistant);
+                    if (firstAssistant != null)
                     {
-                        continue;
+                        PrependReasoning(firstAssistant, responsePatchReasoning);
                     }
-
-                    patchReasoning = _options.RawResponseReasoningExtractor(message.RawRepresentation);
-                    if (!string.IsNullOrEmpty(patchReasoning))
+                    else if (response.Messages != null && !response.Messages.IsReadOnly)
                     {
-                        matchedMessage = message;
-                        break;
+                        response.Messages.Add(new ChatMessage(ChatRole.Assistant, [new TextReasoningContent(responsePatchReasoning)]));
                     }
                 }
             }
 
-            if (!string.IsNullOrEmpty(patchReasoning))
+            if (response.Messages != null)
             {
-                var targetMessage = (matchedMessage?.Role == ChatRole.Assistant ? matchedMessage : null)
-                    ?? response.Messages?.FirstOrDefault(m => m?.Role == ChatRole.Assistant)
-                    ?? matchedMessage
-                    ?? response.Messages?.FirstOrDefault(m => m != null);
+                foreach (var message in response.Messages)
+                {
+                    if (message?.Role != ChatRole.Assistant
+                        || message.RawRepresentation == null
+                        || HasNonEmptyReasoningContent(message.Contents))
+                    {
+                        continue;
+                    }
 
-                if (targetMessage == null)
-                {
-                    targetMessage = new ChatMessage(ChatRole.Assistant, [new TextReasoningContent(patchReasoning)]);
-                    response.Messages?.Add(targetMessage);
-                }
-                else
-                {
-                    targetMessage.Contents.Insert(0, new TextReasoningContent(patchReasoning));
+                    var msgReasoning = _options.RawResponseReasoningExtractor(message.RawRepresentation);
+                    if (!string.IsNullOrEmpty(msgReasoning))
+                    {
+                        PrependReasoning(message, msgReasoning);
+                    }
                 }
             }
         }
@@ -172,6 +171,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
 
             var parser = new ThinkTagStreamParser();
             var normalizedContents = new List<AIContent>(message.Contents.Count);
+            bool modified = false;
             foreach (var content in message.Contents)
             {
                 if (content is TextContent tc && !string.IsNullOrEmpty(tc.Text))
@@ -186,22 +186,42 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
                     }
                     else
                     {
+                        modified = true;
                         AppendSegments(normalizedContents, segments);
                     }
                 }
                 else
                 {
-                    FlushInto(normalizedContents, parser);
+                    if (FlushInto(normalizedContents, parser))
+                    {
+                        modified = true;
+                    }
+
                     normalizedContents.Add(content);
                 }
             }
 
-            FlushInto(normalizedContents, parser);
-
-            message.Contents.Clear();
-            foreach (var item in normalizedContents)
+            if (FlushInto(normalizedContents, parser))
             {
-                message.Contents.Add(item);
+                modified = true;
+            }
+
+            if (!modified)
+            {
+                continue;
+            }
+
+            if (message.Contents.IsReadOnly)
+            {
+                message.Contents = normalizedContents;
+            }
+            else
+            {
+                message.Contents.Clear();
+                foreach (var item in normalizedContents)
+                {
+                    message.Contents.Add(item);
+                }
             }
         }
     }
@@ -210,6 +230,45 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
     {
         public ThinkTagStreamParser Parser { get; } = new();
         public bool HasStructuredReasoning { get; private set; }
+
+        public ChatRole? PendingRole { get; private set; }
+        public string? PendingAuthorName { get; private set; }
+        public string? PendingModelId { get; private set; }
+        public string? PendingResponseId { get; private set; }
+        public string? PendingMessageId { get; private set; }
+        public string? PendingConversationId { get; private set; }
+        public DateTimeOffset? PendingCreatedAt { get; private set; }
+
+        public void CaptureDroppedHeader(ChatResponseUpdate update)
+        {
+            PendingRole ??= update.Role;
+            PendingAuthorName ??= update.AuthorName;
+            PendingModelId ??= update.ModelId;
+            PendingResponseId ??= update.ResponseId;
+            PendingMessageId ??= update.MessageId;
+            PendingConversationId ??= update.ConversationId;
+            PendingCreatedAt ??= update.CreatedAt;
+        }
+
+        public bool NeedsHeaderBackfill(ChatResponseUpdate update) =>
+            (PendingRole is not null && update.Role is null)
+            || (PendingAuthorName is not null && update.AuthorName is null)
+            || (PendingModelId is not null && update.ModelId is null)
+            || (PendingResponseId is not null && update.ResponseId is null)
+            || (PendingMessageId is not null && update.MessageId is null)
+            || (PendingConversationId is not null && update.ConversationId is null)
+            || (PendingCreatedAt is not null && update.CreatedAt is null);
+
+        public void ClearPendingHeader()
+        {
+            PendingRole = null;
+            PendingAuthorName = null;
+            PendingModelId = null;
+            PendingResponseId = null;
+            PendingMessageId = null;
+            PendingConversationId = null;
+            PendingCreatedAt = null;
+        }
 
         public bool MarkStructuredReasoningActive(List<AIContent> destination)
         {
@@ -259,7 +318,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
                 state.MarkStructuredReasoningActive([]);
             }
 
-            return update;
+            return ReturnWithHeaderBackfill(update, update.Contents, state);
         }
 
         // Fast path B: single non-empty TextContent chunk with no structured reasoning or pending tag.
@@ -279,7 +338,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
                 && string.Equals(precomputedSegments[0].Text, singleText.Text, StringComparison.Ordinal)
                 && !state.Parser.HasPending)
             {
-                return update;
+                return ReturnWithHeaderBackfill(update, update.Contents, state);
             }
         }
 
@@ -359,24 +418,81 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
 
         if (!ShouldEmitNormalizedUpdate(update, normalizedContents, hadTextInput))
         {
+            state.CaptureDroppedHeader(update);
             return null;
         }
 
-        return new ChatResponseUpdate
+        var result = new ChatResponseUpdate
         {
-            AuthorName = update.AuthorName,
-            Role = update.Role,
+            AuthorName = update.AuthorName ?? state.PendingAuthorName,
+            Role = update.Role ?? state.PendingRole,
             RawRepresentation = update.RawRepresentation,
             AdditionalProperties = update.AdditionalProperties,
-            ResponseId = update.ResponseId,
-            MessageId = update.MessageId,
-            ConversationId = update.ConversationId,
-            CreatedAt = update.CreatedAt,
+            ResponseId = update.ResponseId ?? state.PendingResponseId,
+            MessageId = update.MessageId ?? state.PendingMessageId,
+            ConversationId = update.ConversationId ?? state.PendingConversationId,
+            CreatedAt = update.CreatedAt ?? state.PendingCreatedAt,
             FinishReason = update.FinishReason,
-            ModelId = update.ModelId,
+            ModelId = update.ModelId ?? state.PendingModelId,
             ContinuationToken = update.ContinuationToken,
             Contents = normalizedContents
         };
+        state.ClearPendingHeader();
+        return result;
+    }
+
+    private static ChatResponseUpdate ReturnWithHeaderBackfill(
+        ChatResponseUpdate update,
+        IList<AIContent> contents,
+        StreamNormalizationState state)
+    {
+        if (!state.NeedsHeaderBackfill(update))
+        {
+            state.ClearPendingHeader();
+            return update;
+        }
+
+        var result = new ChatResponseUpdate
+        {
+            AuthorName = update.AuthorName ?? state.PendingAuthorName,
+            Role = update.Role ?? state.PendingRole,
+            RawRepresentation = update.RawRepresentation,
+            AdditionalProperties = update.AdditionalProperties,
+            ResponseId = update.ResponseId ?? state.PendingResponseId,
+            MessageId = update.MessageId ?? state.PendingMessageId,
+            ConversationId = update.ConversationId ?? state.PendingConversationId,
+            CreatedAt = update.CreatedAt ?? state.PendingCreatedAt,
+            FinishReason = update.FinishReason,
+            ModelId = update.ModelId ?? state.PendingModelId,
+            ContinuationToken = update.ContinuationToken,
+            Contents = contents
+        };
+        state.ClearPendingHeader();
+        return result;
+    }
+
+    private static void PrependReasoning(ChatMessage message, string reasoning)
+    {
+        var reasoningContent = new TextReasoningContent(reasoning);
+        if (message.Contents == null)
+        {
+            message.Contents = [reasoningContent];
+            return;
+        }
+
+        if (message.Contents.IsReadOnly)
+        {
+            var updated = new List<AIContent>(message.Contents.Count + 1) { reasoningContent };
+            foreach (var item in message.Contents)
+            {
+                updated.Add(item);
+            }
+
+            message.Contents = updated;
+            return;
+        }
+
+        message.Contents.Insert(0, reasoningContent);
     }
 
     private bool ShouldEmitNormalizedUpdate(ChatResponseUpdate originalUpdate, List<AIContent> normalizedContents, bool hadTextInput)
