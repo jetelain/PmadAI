@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.ClientModel.Primitives;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
@@ -6,10 +7,15 @@ using Pmad.AI;
 using Pmad.AI.Compaction;
 using Pmad.AI.Guardrails;
 using Pmad.AI.Healing;
+using Pmad.AI.OpenAI;
+using Pmad.AI.Reasoning;
 using Pmad.AI.Tools;
 using Pmad.AI.Transcripts;
 using Pmad.AI.Vision;
 using Pmad.AI.Vision.ImageSharp;
+using OpenAiChatCompletion = OpenAI.Chat.ChatCompletion;
+using OpenAiChatTokenUsage = OpenAI.Chat.ChatTokenUsage;
+using OpenAiStreamingChatCompletionUpdate = OpenAI.Chat.StreamingChatCompletionUpdate;
 
 namespace Pmad.AI.AotSmokeTest;
 
@@ -393,6 +399,84 @@ public static class Program
             throw new InvalidOperationException("ImageSharpVisionImageNormalizer.TryCreateThumbnailBytes failed in AOT");
         }
         Console.WriteLine("✓ Pmad.AI.Vision.ImageSharp normalizer verified");
+
+        // 9. Pmad.AI.Reasoning & Pmad.AI.OpenAI AOT check
+        using var showDoc = JsonDocument.Parse("""
+            {"parameters":"num_ctx 16384","thinking":{"values":["low","medium","xhigh",false],"default":"medium"}}
+            """);
+        var thinkingCap = OllamaShowParser.ParseThinkingCapability(showDoc.RootElement);
+        var mappedHigh = OllamaThinkingEffortMapper.MapThinkingEffort(ReasoningEffort.High, thinkingCap);
+        var mappedExtraHigh = OllamaThinkingEffortMapper.MapThinkingEffort(ReasoningEffort.ExtraHigh, thinkingCap);
+        if (!Equals(mappedHigh, "medium") || !Equals(mappedExtraHigh, "xhigh"))
+        {
+            throw new InvalidOperationException($"OllamaThinkingEffortMapper returned unexpected values in AOT: high={mappedHigh}, xhigh={mappedExtraHigh}");
+        }
+        var parsedEffort = ReasoningEffortParser.ParseOrDefault("high");
+        if (!ReasoningModelClassifier.IsReasoningModelName("gpt-5") ||
+            !ReasoningModelClassifier.IsGeminiThinkingModelName("google/gemini-2.5-pro"))
+        {
+            throw new InvalidOperationException("ReasoningModelClassifier failed in AOT");
+        }
+        var tagParser = new ThinkTagStreamParser();
+        var tagSegments = tagParser.ProcessChunk("<think>step</think>ok");
+        if (tagSegments.Count != 2 || !tagSegments[0].IsReasoning || tagSegments[1].IsReasoning)
+        {
+            throw new InvalidOperationException("ThinkTagStreamParser failed in AOT");
+        }
+        var reasoningUsage = new UsageDetails
+        {
+            AdditionalCounts = new AdditionalPropertiesDictionary<long> { ["reasoning_tokens"] = 42 }
+        };
+        if (reasoningUsage.GetEffectiveReasoningTokenCount() != 42)
+        {
+            throw new InvalidOperationException("GetEffectiveReasoningTokenCount failed in AOT");
+        }
+        using var reasoningClient = new ChatClientBuilder(mockInner)
+            .UseReasoningOptions(opt =>
+            {
+                opt.ModelId = "gpt-5";
+                opt.DefaultEffort = parsedEffort;
+            })
+            .UseReasoningNormalization()
+            .Build();
+        _ = await reasoningClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+
+        const string openAiCompletionJson = """
+            {"id":"cmpl-aot","object":"chat.completion","created":1700000000,"model":"deepseek-r1","choices":[{"index":0,"message":{"role":"assistant","reasoning":"AOT plan","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"cost":0.005,"prompt_tokens_details":{"cached_tokens":60}}}
+            """;
+#pragma warning disable OPENAI001
+        var openAiCompletion = ModelReaderWriter.Read<OpenAiChatCompletion>(
+            BinaryData.FromString(openAiCompletionJson),
+            ModelReaderWriterOptions.Json,
+            global::OpenAI.OpenAIContext.Default)!;
+        const string openAiStreamJson = """
+            {"id":"c-aot","object":"chat.completion.chunk","created":1700000000,"model":"deepseek-r1","choices":[{"index":0,"delta":{"reasoning":"AOT stream"},"finish_reason":null}]}
+            """;
+        var openAiStream = ModelReaderWriter.Read<OpenAiStreamingChatCompletionUpdate>(
+            BinaryData.FromString(openAiStreamJson),
+            ModelReaderWriterOptions.Json,
+            global::OpenAI.OpenAIContext.Default)!;
+        const string openAiUsageJson = """
+            {"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"cost":0.005,"prompt_tokens_details":{"cached_tokens":60}}
+            """;
+        var openAiUsage = ModelReaderWriter.Read<OpenAiChatTokenUsage>(
+            BinaryData.FromString(openAiUsageJson),
+            ModelReaderWriterOptions.Json,
+            global::OpenAI.OpenAIContext.Default)!;
+#pragma warning restore OPENAI001
+        if (OpenAiReasoningExtractor.TryExtractFromCompletion(openAiCompletion) != "AOT plan" ||
+            OpenAiReasoningExtractor.TryExtractFromStreamUpdate(openAiStream) != "AOT stream" ||
+            OpenAiUsageMetadataExtractor.ExtractProviderReportedCostUsd(openAiUsage) != 0.005m ||
+            OpenAiUsageMetadataExtractor.ExtractCachedInputTokens(null, null, openAiUsage) != 60)
+        {
+            throw new InvalidOperationException("Pmad.AI.OpenAI extractors failed in AOT");
+        }
+        using var openAiPipeline = new ChatClientBuilder(mockInner)
+            .UseOpenAiReasoningOptions(opt => opt.ModelId = "gpt-5")
+            .UseOpenAiReasoningNormalization()
+            .Build();
+        _ = await openAiPipeline.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        Console.WriteLine("✓ Pmad.AI.Reasoning and Pmad.AI.OpenAI verified");
 
         Console.WriteLine("[AOT Smoke Test] ALL AOT CHECKS PASSED SUCCESSFULLY!");
         return 0;

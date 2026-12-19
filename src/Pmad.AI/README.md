@@ -76,6 +76,11 @@ Targeting `.NET 10.0` with `<IsAotCompatible>true</IsAotCompatible>`, `Pmad.AI` 
   - `IVisionImageNormalizer` & `PassThroughVisionImageNormalizer`: validation/normalization abstraction (pair with `Pmad.AI.Vision.ImageSharp` for aspect-preserving downscaling).
   - `VisionTool` & `IVisionImageSourceResolver` (`WorkspaceVisionImageSourceResolver`): Native AOT-safe `AIFunction` supporting both in-loop zero-KV-loss staging and delegated fallback inspection.
 
+- **Reasoning Middleware, Classifiers & Ollama Capability Parsing (`Pmad.AI.Reasoning`)**:
+  - `ReasoningOptionsChatClient` (`.UseReasoningOptions(...)`): applies default `ReasoningOptions`, gates `ChatOptions.Reasoning` on model capability, suppresses unsupported `Temperature`, and exposes `ConfigureProviderOptions` (with `PopulateChatOptionsReasoning = false` for SDKs like `OllamaSharp` / `GeminiDotnet` that also read `ChatOptions.Reasoning`).
+  - `ReasoningNormalizationChatClient` (`.UseReasoningNormalization(...)`) & `ThinkTagStreamParser`: normalizes cross-chunk inline `<think>...</think>` tags and optional provider raw-representation hooks (such as `Pmad.AI.OpenAI`'s `UseOpenAiReasoningNormalization()`) into `TextReasoningContent`, preserving literal `<think>` tags once structured reasoning is active.
+  - `ReasoningModelClassifier`, `ReasoningEffortParser`, `OllamaShowParser`, `ModelThinkingCapability`, `OllamaThinkingEffortMapper`, and `UsageDetails.GetEffectiveReasoningTokenCount()`.
+
 ---
 
 ## Installation
@@ -92,7 +97,7 @@ dotnet add package Pmad.AI
 
 | Namespace | Responsibility | Primary Types |
 | :--- | :--- | :--- |
-| **`Pmad.AI`** | Root pipeline registration & middleware extensions | `UseToolCallHealing`, `UseToolLoopCircuitBreaker`, `UseThinkingTraceCompaction`, `UseToolResultCompaction`, `UseLenientToolDispatch`, `UseVerbatimTranscript`, `UseMultimodalToolInjection` |
+| **`Pmad.AI`** | Root pipeline registration & middleware extensions | `UseToolCallHealing`, `UseToolLoopCircuitBreaker`, `UseThinkingTraceCompaction`, `UseToolResultCompaction`, `UseLenientToolDispatch`, `UseVerbatimTranscript`, `UseMultimodalToolInjection`, `UseReasoningNormalization`, `UseReasoningOptions` |
 | **`Pmad.AI.Tools`** | Tool dispatching, aliasing, translations, and attributes | `LenientToolDispatcher`, `ToolMapping`, `ToolTranslation`, `[ToolAlias]`, `[ToolParameterAlias]`, `[ToolTranslation]` |
 | **`Pmad.AI.Healing`** | Payload healing and protocol repair for local/open-weights models | `ToolCallHealingTransform`, `ToolCallHealingChatClient`, `StreamingHealingMode` |
 | **`Pmad.AI.Guardrails`** | Execution loop breaker, shell security validation, and workspace path confinement | `ToolLoopCircuitBreaker`, `ToolLoopCircuitBreakerChatClient`, `ReadOnlyCommandValidator`, `CommandValidationRule`, `ShellDialect`, `WorkspacePathGuard` |
@@ -100,6 +105,7 @@ dotnet add package Pmad.AI
 | **`Pmad.AI.Transcripts`** | Audit-grade Markdown transcript logging | `VerbatimTranscriptChatClient`, `VerbatimTranscriptOptions` |
 | **`Pmad.AI.Tokens`** | Fast zero-allocation token estimation | `HeuristicTokenEstimator` |
 | **`Pmad.AI.Vision`** | Zero-KV-loss multimodal tool injection, vision tool, header inspection, and token budgeting | `VisionTool`, `IVisionImageSourceResolver`, `MultimodalToolInjectionChatClient`, `MultimodalAttachmentQueue`, `ImageHeaderInspector`, `VisionTokenEstimator`, `PassThroughVisionImageNormalizer` |
+| **`Pmad.AI.Reasoning`** | Reasoning option gating, `<think>` stream normalization, model classifiers, and Ollama `/api/show` parsing | `ReasoningOptionsChatClient`, `ReasoningNormalizationChatClient`, `ThinkTagStreamParser`, `ReasoningModelClassifier`, `ReasoningEffortParser`, `OllamaShowParser`, `ModelThinkingCapability`, `OllamaThinkingEffortMapper`, `UsageDetailsReasoningExtensions` |
 
 ---
 
