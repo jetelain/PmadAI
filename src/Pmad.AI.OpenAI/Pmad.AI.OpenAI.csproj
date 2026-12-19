@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Pmad.AI.OpenAI</RootNamespace>
+    <Authors>Julien Etelain</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Description>OpenAI SDK companion extensions for Pmad.AI, providing non-standard reasoning metadata extraction (delta.reasoning / message.reasoning / reasoning_content), OpenAI reasoning option gating, and cached-token / provider-cost metadata extraction.</Description>
+    <PackageProjectUrl>https://github.com/jetelain/PmadAI</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/jetelain/PmadAI</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="OpenAI" Version="2.12.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Pmad.AI\Pmad.AI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Pmad.AI.OpenAI.Tests" />
+  </ItemGroup>
+
+</Project>
