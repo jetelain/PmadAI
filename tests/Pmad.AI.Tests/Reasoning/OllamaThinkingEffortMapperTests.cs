@@ -133,4 +133,84 @@ public class OllamaThinkingEffortMapperTests
             DefaultLevel: "medium");
         Assert.Equal("xhigh", OllamaThinkingEffortMapper.ResolveReasoningEffort("max", withXhighOnly));
     }
+
+    [Fact]
+    public void MapThinkingEffort_MediumPrefersMediumOverDefaultLevel_WhileNullUsesDefaultLevel()
+    {
+        var capWithMedium = new ModelThinkingCapability(
+            SupportsThinking: true,
+            StringLevels: ["low", "medium", "high"],
+            SupportsBooleanOnly: false,
+            DefaultLevel: "high",
+            AllowsBooleanFalse: true);
+
+        Assert.Equal("medium", OllamaThinkingEffortMapper.MapThinkingEffort(ReasoningEffort.Medium, capWithMedium));
+        Assert.Equal("high", OllamaThinkingEffortMapper.ResolveReasoningEffort(null, capWithMedium));
+        Assert.Equal("high", OllamaThinkingEffortMapper.ResolveReasoningEffort("   ", capWithMedium));
+
+        var capWithoutMedium = new ModelThinkingCapability(
+            SupportsThinking: true,
+            StringLevels: ["low", "high"],
+            SupportsBooleanOnly: false,
+            DefaultLevel: "high",
+            AllowsBooleanFalse: true);
+
+        Assert.Equal("high", OllamaThinkingEffortMapper.MapThinkingEffort(ReasoningEffort.Medium, capWithoutMedium));
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("OFF")]
+    [InlineData("false")]
+    public void ResolveReasoningEffort_ReturnsEmptyForDisableTokens(string token)
+    {
+        var stringCap = new ModelThinkingCapability(
+            SupportsThinking: true,
+            StringLevels: ["low", "medium", "high"],
+            SupportsBooleanOnly: false,
+            DefaultLevel: "medium");
+        var boolOnlyCap = ModelThinkingCapability.BooleanOnly(allowsBooleanFalse: true);
+
+        Assert.Equal(string.Empty, OllamaThinkingEffortMapper.ResolveReasoningEffort(token, stringCap));
+        Assert.Equal(string.Empty, OllamaThinkingEffortMapper.ResolveReasoningEffort(token, boolOnlyCap));
+    }
+
+    [Fact]
+    public void ResolveReasoningEffort_UnrecognizedStringFallsBackToDefaultOrMediumOrMedian()
+    {
+        var withDefault = new ModelThinkingCapability(
+            SupportsThinking: true,
+            StringLevels: ["low", "medium", "high"],
+            SupportsBooleanOnly: false,
+            DefaultLevel: "high");
+        Assert.Equal("high", OllamaThinkingEffortMapper.ResolveReasoningEffort("ultra", withDefault));
+
+        var withMediumNoDefault = new ModelThinkingCapability(
+            SupportsThinking: true,
+            StringLevels: ["low", "medium", "high"],
+            SupportsBooleanOnly: false,
+            DefaultLevel: null);
+        Assert.Equal("medium", OllamaThinkingEffortMapper.ResolveReasoningEffort("ultra", withMediumNoDefault));
+
+        var withoutMediumOrDefault = new ModelThinkingCapability(
+            SupportsThinking: true,
+            StringLevels: ["low", "high", "xhigh"],
+            SupportsBooleanOnly: false,
+            DefaultLevel: null);
+        Assert.Equal("high", OllamaThinkingEffortMapper.ResolveReasoningEffort("ultra", withoutMediumOrDefault));
+    }
+
+    [Fact]
+    public void ModelThinkingCapability_UsesValueEqualityForStringLevels()
+    {
+        var a = new ModelThinkingCapability(true, ["low", "medium", "high"], false, "medium", true);
+        var b = new ModelThinkingCapability(true, new List<string> { "low", "medium", "high" }, false, "medium", true);
+        var c = new ModelThinkingCapability(true, ["low", "high"], false, "medium", true);
+
+        Assert.Equal(a, b);
+        Assert.True(a == b);
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());
+        Assert.NotEqual(a, c);
+        Assert.False(a == c);
+    }
 }

@@ -45,19 +45,21 @@ public static class OllamaThinkingEffortMapper
             ReasoningEffort.Medium => ResolveMedium(capability.DefaultLevel, validLevels, orderedLevels),
             ReasoningEffort.High => ResolveHigh(validLevels, orderedLevels),
             ReasoningEffort.ExtraHigh => ResolveExtraHigh(validLevels, orderedLevels),
-            _ => ResolveMedium(capability.DefaultLevel, validLevels, orderedLevels)
+            _ => ResolveDefault(capability.DefaultLevel, validLevels, orderedLevels)
         };
     }
 
     /// <summary>
     /// Resolves a requested string effort against the model's supported <see cref="ModelThinkingCapability.StringLevels"/>.
-    /// Returns <see cref="string.Empty"/> when thinking is unsupported, or <c>"true"</c> for boolean-only models.
+    /// Returns <see cref="string.Empty"/> when thinking is unsupported or explicitly disabled
+    /// (use <see cref="BuildThinkValue"/> to map disable tokens to boolean <see langword="false"/>),
+    /// or <c>"true"</c> for boolean-only models.
     /// </summary>
     public static string ResolveReasoningEffort(string? requestedEffort, ModelThinkingCapability capability)
     {
         ArgumentNullException.ThrowIfNull(capability);
 
-        if (!capability.SupportsThinking)
+        if (!capability.SupportsThinking || ReasoningEffortParser.IsDisabled(requestedEffort))
         {
             return string.Empty;
         }
@@ -72,7 +74,7 @@ public static class OllamaThinkingEffortMapper
 
         if (string.IsNullOrWhiteSpace(requestedEffort))
         {
-            return ResolveMedium(capability.DefaultLevel, validLevels, orderedLevels);
+            return ResolveDefault(capability.DefaultLevel, validLevels, orderedLevels);
         }
 
         var requested = requestedEffort.Trim().ToLowerInvariant() switch
@@ -100,7 +102,7 @@ public static class OllamaThinkingEffortMapper
         int target = Array.IndexOf(CanonicalRank, requested);
         if (target < 0)
         {
-            return orderedLevels[0];
+            return ResolveDefault(capability.DefaultLevel, validLevels, orderedLevels);
         }
 
         return ResolveClosestCanonicalRank(target, orderedLevels, orderedLevels[0]);
@@ -145,6 +147,16 @@ public static class OllamaThinkingEffortMapper
     }
 
     private static string ResolveMedium(string? defaultLevel, List<string> validLevels, List<string> orderedLevels)
+    {
+        if (validLevels.Contains("medium"))
+        {
+            return "medium";
+        }
+
+        return ResolveDefault(defaultLevel, validLevels, orderedLevels);
+    }
+
+    private static string ResolveDefault(string? defaultLevel, List<string> validLevels, List<string> orderedLevels)
     {
         if (!string.IsNullOrWhiteSpace(defaultLevel))
         {

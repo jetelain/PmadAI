@@ -35,11 +35,18 @@ public static class OpenAiUsageMetadataExtractor
         AdditionalPropertiesDictionary? additionalProperties = null,
         object? rawRepresentation = null)
     {
+        bool seenZero = false;
+
         if (details != null)
         {
-            if (details.CachedInputTokenCount is >= 0)
+            if (details.CachedInputTokenCount is > 0)
             {
                 return details.CachedInputTokenCount.Value;
+            }
+
+            if (details.CachedInputTokenCount == 0)
+            {
+                seenZero = true;
             }
 
             if (details.AdditionalCounts is { Count: > 0 })
@@ -54,18 +61,32 @@ public static class OpenAiUsageMetadataExtractor
 
                     if (string.Equals(key, CachedTokensPropertyKey, StringComparison.OrdinalIgnoreCase))
                     {
-                        return value;
+                        if (value > 0)
+                        {
+                            return value;
+                        }
+
+                        seenZero = true;
+                        continue;
                     }
 
                     if (string.Equals(key, CacheReadInputTokensPropertyKey, StringComparison.OrdinalIgnoreCase))
                     {
-                        cacheReadInputTokens = value;
+                        if (value > 0 || !cacheReadInputTokens.HasValue)
+                        {
+                            cacheReadInputTokens = value;
+                        }
                     }
                 }
 
-                if (cacheReadInputTokens.HasValue)
+                if (cacheReadInputTokens is > 0)
                 {
                     return cacheReadInputTokens.Value;
+                }
+
+                if (cacheReadInputTokens == 0)
+                {
+                    seenZero = true;
                 }
             }
         }
@@ -84,18 +105,24 @@ public static class OpenAiUsageMetadataExtractor
                 return patchCachedTokens.Value;
             }
 
-            if (tokenUsage.InputTokenDetails is { CachedTokenCount: 0 })
+            if (tokenUsage.InputTokenDetails is { CachedTokenCount: 0 } || patchCachedTokens == 0)
             {
-                return 0;
-            }
-
-            if (patchCachedTokens.HasValue)
-            {
-                return patchCachedTokens.Value;
+                seenZero = true;
             }
         }
 
-        return ExtractCachedInputTokensFromRawUsage(additionalProperties);
+        var fromRawUsage = ExtractCachedInputTokensFromRawUsage(additionalProperties);
+        if (fromRawUsage is > 0)
+        {
+            return fromRawUsage.Value;
+        }
+
+        if (fromRawUsage == 0)
+        {
+            seenZero = true;
+        }
+
+        return seenZero ? 0 : null;
     }
 
     /// <summary>
@@ -108,13 +135,19 @@ public static class OpenAiUsageMetadataExtractor
             return null;
         }
 
+        bool seenZero = false;
         var fromResponse = ExtractCachedInputTokens(
             response.Usage,
             response.AdditionalProperties,
             response.RawRepresentation);
-        if (fromResponse.HasValue)
+        if (fromResponse is > 0)
         {
             return fromResponse.Value;
+        }
+
+        if (fromResponse == 0)
+        {
+            seenZero = true;
         }
 
         if (response.Messages != null)
@@ -134,16 +167,21 @@ public static class OpenAiUsageMetadataExtractor
                             uc.Details,
                             uc.AdditionalProperties,
                             uc.RawRepresentation);
-                        if (fromUsageContent.HasValue)
+                        if (fromUsageContent is > 0)
                         {
                             return fromUsageContent.Value;
+                        }
+
+                        if (fromUsageContent == 0)
+                        {
+                            seenZero = true;
                         }
                     }
                 }
             }
         }
 
-        return null;
+        return seenZero ? 0 : null;
     }
 
     /// <summary>
@@ -156,6 +194,7 @@ public static class OpenAiUsageMetadataExtractor
             return null;
         }
 
+        bool seenZero = false;
         if (update.Contents != null)
         {
             foreach (var content in update.Contents)
@@ -166,15 +205,26 @@ public static class OpenAiUsageMetadataExtractor
                         uc.Details,
                         uc.AdditionalProperties,
                         uc.RawRepresentation);
-                    if (fromUsageContent.HasValue)
+                    if (fromUsageContent is > 0)
                     {
                         return fromUsageContent.Value;
+                    }
+
+                    if (fromUsageContent == 0)
+                    {
+                        seenZero = true;
                     }
                 }
             }
         }
 
-        return ExtractCachedInputTokens(null, update.AdditionalProperties, update.RawRepresentation);
+        var fromUpdate = ExtractCachedInputTokens(null, update.AdditionalProperties, update.RawRepresentation);
+        if (fromUpdate is > 0)
+        {
+            return fromUpdate.Value;
+        }
+
+        return (seenZero || fromUpdate == 0) ? 0 : null;
     }
 
     /// <summary>
@@ -359,8 +409,19 @@ public static class OpenAiUsageMetadataExtractor
     {
 #pragma warning disable SCME0001
         ref var patch = ref tokenUsage.Patch;
-        return TryReadNonNegativeInt64FromPatch(ref patch, JsonPathCachedTokens)
-            ?? TryReadNonNegativeInt64FromPatch(ref patch, JsonPathCacheReadInputTokens);
+        var cachedTokens = TryReadNonNegativeInt64FromPatch(ref patch, JsonPathCachedTokens);
+        if (cachedTokens is > 0)
+        {
+            return cachedTokens.Value;
+        }
+
+        var cacheRead = TryReadNonNegativeInt64FromPatch(ref patch, JsonPathCacheReadInputTokens);
+        if (cacheRead is > 0)
+        {
+            return cacheRead.Value;
+        }
+
+        return cachedTokens ?? cacheRead;
 #pragma warning restore SCME0001
     }
 
@@ -457,27 +518,44 @@ public static class OpenAiUsageMetadataExtractor
             return null;
         }
 
+        bool seenZero = false;
+
         if (je.TryGetProperty(PromptTokensDetailsPropertyKey, out var details)
             && details.ValueKind == JsonValueKind.Object
             && details.TryGetProperty(CachedTokensPropertyKey, out var nestedCached)
             && TryGetNonNegativeInt64(nestedCached, out var nestedVal))
         {
-            return nestedVal;
+            if (nestedVal > 0)
+            {
+                return nestedVal;
+            }
+
+            seenZero = true;
         }
 
         if (je.TryGetProperty(CachedTokensPropertyKey, out var directCached)
             && TryGetNonNegativeInt64(directCached, out var directVal))
         {
-            return directVal;
+            if (directVal > 0)
+            {
+                return directVal;
+            }
+
+            seenZero = true;
         }
 
         if (je.TryGetProperty(CacheReadInputTokensPropertyKey, out var cacheRead)
             && TryGetNonNegativeInt64(cacheRead, out var cacheReadVal))
         {
-            return cacheReadVal;
+            if (cacheReadVal > 0)
+            {
+                return cacheReadVal;
+            }
+
+            seenZero = true;
         }
 
-        return null;
+        return seenZero ? 0 : null;
     }
 
     private static decimal? ExtractCostFromAdditionalProperties(AdditionalPropertiesDictionary? additionalProperties)

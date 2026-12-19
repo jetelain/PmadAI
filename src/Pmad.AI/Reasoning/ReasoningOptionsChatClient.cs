@@ -56,8 +56,9 @@ public sealed class ReasoningOptionsChatClient : DelegatingChatClient
             effectiveEffort = ReasoningEffort.High;
         }
 
-        var activeEffortForTemp = (_options.GateReasoningOnCapability && !supportsReasoning)
-            || requestedEffort == ReasoningEffort.None
+        bool isProviderHookManaged = !_options.PopulateChatOptionsReasoning && _options.ConfigureProviderOptions is not null;
+        var activeEffortForTemp = ((!isProviderHookManaged && _options.GateReasoningOnCapability && !supportsReasoning)
+            || requestedEffort == ReasoningEffort.None)
             ? null
             : requestedEffort;
 

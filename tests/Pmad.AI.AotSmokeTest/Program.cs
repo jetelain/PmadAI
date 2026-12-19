@@ -405,10 +405,11 @@ public static class Program
             {"parameters":"num_ctx 16384","thinking":{"values":["low","medium","xhigh",false],"default":"medium"}}
             """);
         var thinkingCap = OllamaShowParser.ParseThinkingCapability(showDoc.RootElement);
-        var mappedThink = OllamaThinkingEffortMapper.MapThinkingEffort(ReasoningEffort.High, thinkingCap);
-        if (!Equals(mappedThink, "xhigh"))
+        var mappedHigh = OllamaThinkingEffortMapper.MapThinkingEffort(ReasoningEffort.High, thinkingCap);
+        var mappedExtraHigh = OllamaThinkingEffortMapper.MapThinkingEffort(ReasoningEffort.ExtraHigh, thinkingCap);
+        if (!Equals(mappedHigh, "medium") || !Equals(mappedExtraHigh, "xhigh"))
         {
-            throw new InvalidOperationException($"OllamaThinkingEffortMapper returned unexpected value in AOT: {mappedThink}");
+            throw new InvalidOperationException($"OllamaThinkingEffortMapper returned unexpected values in AOT: high={mappedHigh}, xhigh={mappedExtraHigh}");
         }
         var parsedEffort = ReasoningEffortParser.ParseOrDefault("high");
         if (!ReasoningModelClassifier.IsReasoningModelName("gpt-5") ||

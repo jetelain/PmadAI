@@ -25,4 +25,46 @@ public sealed record ModelThinkingCapability(
     /// </summary>
     public static ModelThinkingCapability BooleanOnly(bool allowsBooleanFalse = true) =>
         new(true, Array.Empty<string>(), true, null, allowsBooleanFalse);
+
+    /// <inheritdoc />
+    public bool Equals(ModelThinkingCapability? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (other is null)
+        {
+            return false;
+        }
+
+        return SupportsThinking == other.SupportsThinking
+            && SupportsBooleanOnly == other.SupportsBooleanOnly
+            && AllowsBooleanFalse == other.AllowsBooleanFalse
+            && string.Equals(DefaultLevel, other.DefaultLevel, StringComparison.Ordinal)
+            && (StringLevels ?? Array.Empty<string>()).SequenceEqual(
+                other.StringLevels ?? Array.Empty<string>(),
+                StringComparer.Ordinal);
+    }
+
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(SupportsThinking);
+        hash.Add(SupportsBooleanOnly);
+        hash.Add(AllowsBooleanFalse);
+        hash.Add(DefaultLevel, StringComparer.Ordinal);
+
+        if (StringLevels is { Count: > 0 })
+        {
+            foreach (var level in StringLevels)
+            {
+                hash.Add(level, StringComparer.Ordinal);
+            }
+        }
+
+        return hash.ToHashCode();
+    }
 }

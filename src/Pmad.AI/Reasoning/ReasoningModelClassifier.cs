@@ -12,7 +12,8 @@ public static class ReasoningModelClassifier
     private static readonly string[] TokenMarkers = ["r1", "o1", "o3", "o4", "gpt-5", "reasoner"];
     private static readonly string[] TemperatureRestrictedTokenMarkers = ["o1", "o3", "o4", "gpt-5"];
     private static readonly string[] NonReasoningO1Tokens = ["o1-mini", "o1-preview"];
-    private const string Gpt5ChatPrefix = "gpt-5-chat";
+    private const string Gpt5Token = "gpt-5";
+    private const string ChatSuffix = "-chat";
     private const string AnthropicClaudeToken = "claude";
 
     /// <summary>
@@ -132,8 +133,39 @@ public static class ReasoningModelClassifier
             && supportsReasoningOverride != false;
     }
 
-    private static bool IsGpt5ChatModelName(string modelId) =>
-        modelId.Contains(Gpt5ChatPrefix, StringComparison.OrdinalIgnoreCase);
+    private static bool IsGpt5ChatModelName(string modelId)
+    {
+        int index = 0;
+        while ((index = modelId.IndexOf(Gpt5Token, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            bool startOk = index == 0 || !char.IsLetterOrDigit(modelId[index - 1]);
+            int pos = index + Gpt5Token.Length;
+            if (startOk)
+            {
+                if (pos < modelId.Length && modelId[pos] == '.' && pos + 1 < modelId.Length && char.IsAsciiDigit(modelId[pos + 1]))
+                {
+                    pos++;
+                    while (pos < modelId.Length && char.IsAsciiDigit(modelId[pos]))
+                    {
+                        pos++;
+                    }
+                }
+
+                if (modelId.AsSpan(pos).StartsWith(ChatSuffix.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                {
+                    int afterChat = pos + ChatSuffix.Length;
+                    if (afterChat >= modelId.Length || !char.IsLetterOrDigit(modelId[afterChat]))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            index++;
+        }
+
+        return false;
+    }
 
     private static bool IsLegacyNonReasoningO1ModelName(string modelId)
     {

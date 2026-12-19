@@ -246,6 +246,57 @@ public class ReasoningOptionsChatClientTests
         Assert.Null(nonReasoningInner.LastOptions?.Reasoning);
     }
 
+    [Fact]
+    public async Task Claude_SuppressesTemperatureWhenProviderHookManagesReasoning()
+    {
+        var inner = new CapturingChatClient("anthropic/claude-sonnet-4");
+
+        using var hookClient = new ChatClientBuilder(inner)
+            .UseReasoningOptions(opt =>
+            {
+                opt.DefaultEffort = ReasoningEffort.Medium;
+                opt.PopulateChatOptionsReasoning = false;
+                opt.ConfigureProviderOptions = (chatOpts, effort, _) =>
+                {
+                    chatOpts.AdditionalProperties ??= new AdditionalPropertiesDictionary();
+                    chatOpts.AdditionalProperties["thinking_effort"] = effort;
+                };
+            })
+            .Build();
+
+        await hookClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], new ChatOptions { Temperature = 0.7f });
+        Assert.Null(inner.LastOptions?.Temperature);
+
+        await hookClient.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new ChatOptions { Temperature = 0.7f, Reasoning = new ReasoningOptions { Effort = ReasoningEffort.None } });
+        Assert.Equal(0.7f, inner.LastOptions?.Temperature);
+
+        using var hookOptOutClient = new ChatClientBuilder(inner)
+            .UseReasoningOptions(opt =>
+            {
+                opt.DefaultEffort = ReasoningEffort.Medium;
+                opt.PopulateChatOptionsReasoning = false;
+                opt.SupportsReasoning = false;
+                opt.ConfigureProviderOptions = (_, _, _) => { };
+            })
+            .Build();
+
+        await hookOptOutClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], new ChatOptions { Temperature = 0.7f });
+        Assert.Equal(0.7f, inner.LastOptions?.Temperature);
+
+        using var defaultGatedClient = new ChatClientBuilder(inner)
+            .UseReasoningOptions(opt =>
+            {
+                opt.DefaultEffort = ReasoningEffort.Medium;
+            })
+            .Build();
+
+        await defaultGatedClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], new ChatOptions { Temperature = 0.7f });
+        Assert.Null(inner.LastOptions?.Reasoning);
+        Assert.Equal(0.7f, inner.LastOptions?.Temperature);
+    }
+
     private sealed class CapturingChatClient : IChatClient
     {
         private readonly ChatClientMetadata _metadata;

@@ -165,4 +165,54 @@ public class OpenAiUsageMetadataExtractorTests
         var updateWithRaw = new ChatResponseUpdate { RawRepresentation = usage };
         Assert.Equal(64, OpenAiUsageMetadataExtractor.ExtractCachedInputTokens(updateWithRaw));
     }
+
+    [Fact]
+    public void ExtractCachedInputTokens_ZeroUsageDetailsDoesNotShadowPositiveFallbacks()
+    {
+        // ChatResponse: Usage.CachedInputTokenCount == 0 with positive cache_read_input_tokens in patch
+        const string patchWithCacheRead = """
+            {"prompt_tokens":1000,"completion_tokens":50,"total_tokens":1050,"prompt_tokens_details":{"audio_tokens":0},"cache_read_input_tokens":500}
+            """;
+        var tokenUsageWithFallback = ModelReaderWriter.Read<ChatTokenUsage>(BinaryData.FromString(patchWithCacheRead))!;
+        var responseWithFallback = new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok"))
+        {
+            Usage = new UsageDetails { CachedInputTokenCount = 0 },
+            RawRepresentation = tokenUsageWithFallback
+        };
+        Assert.Equal(500, OpenAiUsageMetadataExtractor.ExtractCachedInputTokens(responseWithFallback));
+
+        // ChatResponse: Usage.CachedInputTokenCount == 0 with no positive fallback still returns 0
+        var responseZeroOnly = new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok"))
+        {
+            Usage = new UsageDetails { CachedInputTokenCount = 0 }
+        };
+        Assert.Equal(0, OpenAiUsageMetadataExtractor.ExtractCachedInputTokens(responseZeroOnly));
+
+        // ChatResponseUpdate: UsageContent with CachedInputTokenCount == 0 does not shadow StreamingChatCompletionUpdate patch
+        const string streamUsageJson = """
+            {"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"m","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50,"total_tokens":1050,"prompt_tokens_details":{"audio_tokens":0},"cache_read_input_tokens":300}}
+            """;
+        var streamUpdate = ModelReaderWriter.Read<global::OpenAI.Chat.StreamingChatCompletionUpdate>(BinaryData.FromString(streamUsageJson))!;
+        var updateWithZeroContent = new ChatResponseUpdate
+        {
+            Contents = [new UsageContent(new UsageDetails { CachedInputTokenCount = 0 })],
+            RawRepresentation = streamUpdate
+        };
+        Assert.Equal(300, OpenAiUsageMetadataExtractor.ExtractCachedInputTokens(updateWithZeroContent));
+
+        // AdditionalProperties["usage"]: prompt_tokens_details.cached_tokens == 0 does not shadow cache_read_input_tokens
+        using var rawUsageDoc = JsonDocument.Parse("""
+            {"prompt_tokens":1000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":0},"cache_read_input_tokens":250}
+            """);
+        var rawProps = new AdditionalPropertiesDictionary { ["usage"] = rawUsageDoc.RootElement.Clone() };
+        Assert.Equal(250, OpenAiUsageMetadataExtractor.ExtractCachedInputTokens(null, rawProps));
+
+        // UsageDetails: CachedInputTokenCount == 0 does not shadow AdditionalCounts["cache_read_input_tokens"]
+        var detailsWithAdditional = new UsageDetails
+        {
+            CachedInputTokenCount = 0,
+            AdditionalCounts = new AdditionalPropertiesDictionary<long> { ["cache_read_input_tokens"] = 128 }
+        };
+        Assert.Equal(128, OpenAiUsageMetadataExtractor.ExtractCachedInputTokens(detailsWithAdditional));
+    }
 }

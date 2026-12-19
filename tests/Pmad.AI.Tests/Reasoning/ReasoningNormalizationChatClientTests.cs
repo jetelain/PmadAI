@@ -244,7 +244,8 @@ public class ReasoningNormalizationChatClientTests
             .Build();
 
         var result = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
-        var trc = Assert.Single(result.Messages[0].Contents.OfType<TextReasoningContent>());
+        Assert.Empty(result.Messages[0].Contents.OfType<TextReasoningContent>());
+        var trc = Assert.Single(result.Messages[1].Contents.OfType<TextReasoningContent>());
         Assert.Equal("plan", trc.Text);
     }
 
@@ -301,6 +302,83 @@ public class ReasoningNormalizationChatClientTests
 
         Assert.Equal("plan", Assert.Single(updates[1].Contents.OfType<TextReasoningContent>()).Text);
         Assert.Equal("done", Assert.Single(updates[1].Contents.OfType<TextContent>()).Text);
+    }
+
+    [Fact]
+    public async Task Streaming_FlushesBufferedPartialTagBeforeNonAssistantUpdate()
+    {
+        var toolUpdate = new ChatResponseUpdate
+        {
+            Role = ChatRole.Tool,
+            Contents = [new TextContent("tool result")]
+        };
+        var inner = new StubChatClient(
+            new ChatResponseUpdate { Role = ChatRole.Assistant, ModelId = "m1", ResponseId = "r1", Contents = [new TextContent("Hello <thi")] },
+            toolUpdate);
+
+        using var client = new ChatClientBuilder(inner).UseReasoningNormalization().Build();
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var u in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updates.Add(u);
+        }
+
+        Assert.Equal(3, updates.Count);
+        Assert.Equal("Hello ", Assert.Single(updates[0].Contents.OfType<TextContent>()).Text);
+        Assert.Equal(ChatRole.Assistant, updates[1].Role);
+        Assert.Equal("m1", updates[1].ModelId);
+        Assert.Equal("r1", updates[1].ResponseId);
+        Assert.Equal("<thi", Assert.Single(updates[1].Contents.OfType<TextContent>()).Text);
+        Assert.Same(toolUpdate, updates[2]);
+    }
+
+    [Fact]
+    public async Task Streaming_NoOpFastPathReturnsOriginalUpdateInstance()
+    {
+        var plainUpdate = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            Contents = [new TextContent("Plain chunk")]
+        };
+        var reasoningUpdate = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            Contents = [new TextReasoningContent("thought")]
+        };
+        var afterStructuredUpdate = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            Contents = [new TextContent("Literal <think> kept")]
+        };
+
+        var inner = new StubChatClient(plainUpdate, reasoningUpdate, afterStructuredUpdate);
+        using var client = new ChatClientBuilder(inner).UseReasoningNormalization().Build();
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var u in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updates.Add(u);
+        }
+
+        Assert.Equal(3, updates.Count);
+        Assert.Same(plainUpdate, updates[0]);
+        Assert.Same(reasoningUpdate, updates[1]);
+        Assert.Same(afterStructuredUpdate, updates[2]);
+    }
+
+    [Fact]
+    public async Task NonStreaming_DoesNotSuppressAssistantThinkParsingWhenNonAssistantMessageHasReasoning()
+    {
+        var userMsg = new ChatMessage(ChatRole.User, [new TextReasoningContent("user trace"), new TextContent("Prompt")]);
+        var assistantMsg = new ChatMessage(ChatRole.Assistant, [new TextContent("<think>plan</think>answer")]);
+        var inner = new StubChatClient(new ChatResponse([userMsg, assistantMsg]));
+
+        using var client = new ChatClientBuilder(inner).UseReasoningNormalization().Build();
+        var response = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+
+        Assert.Equal("plan", Assert.Single(response.Messages[1].Contents.OfType<TextReasoningContent>()).Text);
+        Assert.Equal("answer", Assert.Single(response.Messages[1].Contents.OfType<TextContent>()).Text);
     }
 
     private sealed class StubChatClient : IChatClient
