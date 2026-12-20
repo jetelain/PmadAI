@@ -427,6 +427,16 @@ public static class Program
         {
             throw new InvalidOperationException("OpenAiReasoningNormalizationChatClient altered literal <think> tags in AOT");
         }
+        var literalThinkStreamContents = new List<AIContent>();
+        await foreach (var streamUpdate in literalThinkClient.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            literalThinkStreamContents.AddRange(streamUpdate.Contents);
+        }
+        if (literalThinkStreamContents.OfType<TextReasoningContent>().Any() ||
+            string.Concat(literalThinkStreamContents.OfType<TextContent>().Select(t => t.Text)) != "<think>step</think>ok")
+        {
+            throw new InvalidOperationException("OpenAiReasoningNormalizationChatClient altered streamed literal <think> tags in AOT");
+        }
         var reasoningUsage = new UsageDetails
         {
             AdditionalCounts = new AdditionalPropertiesDictionary<long> { ["reasoning_tokens"] = 42 }

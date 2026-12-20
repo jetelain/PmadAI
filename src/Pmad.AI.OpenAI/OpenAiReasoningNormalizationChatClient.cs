@@ -49,6 +49,12 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
 
             if (update.Role is { } role && role != ChatRole.Assistant)
             {
+                if (state.TryTakeFlushableHeaderUpdate() is { } pendingHeaderUpdate)
+                {
+                    yield return pendingHeaderUpdate;
+                }
+
+                state.ResetForNonAssistantBoundary();
                 yield return update;
                 continue;
             }
@@ -58,6 +64,11 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
             {
                 yield return normalized;
             }
+        }
+
+        if (state.TryTakeFlushableHeaderUpdate() is { } trailingHeaderUpdate)
+        {
+            yield return trailingHeaderUpdate;
         }
     }
 
@@ -79,9 +90,28 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
                 {
                     PrependReasoning(firstAssistant, responsePatchReasoning);
                 }
-                else if (response.Messages != null && !response.Messages.IsReadOnly)
+                else
                 {
-                    response.Messages.Add(new ChatMessage(ChatRole.Assistant, [new TextReasoningContent(responsePatchReasoning)]));
+                    var reasoningMessage = new ChatMessage(ChatRole.Assistant, [new TextReasoningContent(responsePatchReasoning)]);
+                    if (response.Messages == null)
+                    {
+                        response.Messages = [reasoningMessage];
+                    }
+                    else if (response.Messages.IsReadOnly)
+                    {
+                        var updatedMessages = new List<ChatMessage>(response.Messages.Count + 1);
+                        foreach (var existing in response.Messages)
+                        {
+                            updatedMessages.Add(existing);
+                        }
+
+                        updatedMessages.Add(reasoningMessage);
+                        response.Messages = updatedMessages;
+                    }
+                    else
+                    {
+                        response.Messages.Add(reasoningMessage);
+                    }
                 }
             }
         }
@@ -108,6 +138,9 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
 
     private sealed class StreamNormalizationState
     {
+        private object? _pendingRawRepresentation;
+        private bool _hasEmittedAssistantUpdateInCurrentRun;
+
         public ChatRole? PendingRole { get; private set; }
         public string? PendingAuthorName { get; private set; }
         public string? PendingModelId { get; private set; }
@@ -115,6 +148,15 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
         public string? PendingMessageId { get; private set; }
         public string? PendingConversationId { get; private set; }
         public DateTimeOffset? PendingCreatedAt { get; private set; }
+
+        public bool HasPendingHeader =>
+            PendingRole is not null
+            || PendingAuthorName is not null
+            || PendingModelId is not null
+            || PendingResponseId is not null
+            || PendingMessageId is not null
+            || PendingConversationId is not null
+            || PendingCreatedAt is not null;
 
         public void CaptureDroppedHeader(ChatResponseUpdate update)
         {
@@ -125,6 +167,7 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
             PendingMessageId ??= update.MessageId;
             PendingConversationId ??= update.ConversationId;
             PendingCreatedAt ??= update.CreatedAt;
+            _pendingRawRepresentation ??= update.RawRepresentation;
         }
 
         public bool NeedsHeaderBackfill(ChatResponseUpdate update) =>
@@ -136,6 +179,41 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
             || (PendingConversationId is not null && update.ConversationId is null)
             || (PendingCreatedAt is not null && update.CreatedAt is null);
 
+        public void MarkAssistantUpdateEmitted()
+        {
+            ClearPendingHeader();
+            _hasEmittedAssistantUpdateInCurrentRun = true;
+        }
+
+        public void ResetForNonAssistantBoundary()
+        {
+            ClearPendingHeader();
+            _hasEmittedAssistantUpdateInCurrentRun = false;
+        }
+
+        public ChatResponseUpdate? TryTakeFlushableHeaderUpdate()
+        {
+            if (!HasPendingHeader || _hasEmittedAssistantUpdateInCurrentRun)
+            {
+                return null;
+            }
+
+            var flushed = new ChatResponseUpdate
+            {
+                AuthorName = PendingAuthorName,
+                Role = PendingRole,
+                RawRepresentation = _pendingRawRepresentation,
+                ResponseId = PendingResponseId,
+                MessageId = PendingMessageId,
+                ConversationId = PendingConversationId,
+                CreatedAt = PendingCreatedAt,
+                ModelId = PendingModelId,
+                Contents = []
+            };
+            MarkAssistantUpdateEmitted();
+            return flushed;
+        }
+
         public void ClearPendingHeader()
         {
             PendingRole = null;
@@ -145,16 +223,12 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
             PendingMessageId = null;
             PendingConversationId = null;
             PendingCreatedAt = null;
+            _pendingRawRepresentation = null;
         }
     }
 
     private static ChatResponseUpdate? NormalizeUpdate(ChatResponseUpdate update, StreamNormalizationState state)
     {
-        if (update.Role is { } role && role != ChatRole.Assistant)
-        {
-            return update;
-        }
-
         bool updateHasStructuredReasoning = HasNonEmptyReasoningContent(update.Contents);
         string? patchReasoning = null;
         if (!updateHasStructuredReasoning && update.RawRepresentation != null)
@@ -162,9 +236,9 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
             patchReasoning = OpenAiReasoningExtractor.TryExtractFromStreamUpdate(update.RawRepresentation);
         }
 
-        // Fast path: no extracted patch reasoning and no empty TextContent to strip.
+        // Fast path: no extracted patch reasoning and no droppable empty TextContent to strip.
         if (string.IsNullOrEmpty(patchReasoning)
-            && (update.Contents == null || !HasEmptyTextContent(update.Contents)))
+            && (update.Contents == null || !HasDroppableEmptyTextContent(update.Contents)))
         {
             return ReturnWithHeaderBackfill(update, update.Contents ?? [], state);
         }
@@ -184,7 +258,7 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
                 if (content is TextContent tc)
                 {
                     hadTextInput = true;
-                    if (!string.IsNullOrEmpty(tc.Text))
+                    if (!IsDroppableEmptyTextContent(tc))
                     {
                         normalizedContents.Add(tc);
                     }
@@ -195,11 +269,6 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
                 }
             }
         }
-        else if (!string.IsNullOrEmpty(update.Text))
-        {
-            hadTextInput = true;
-            normalizedContents.Add(new TextContent(update.Text));
-        }
 
         if (!ShouldEmitNormalizedUpdate(update, normalizedContents, hadTextInput))
         {
@@ -207,23 +276,7 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
             return null;
         }
 
-        var result = new ChatResponseUpdate
-        {
-            AuthorName = update.AuthorName ?? state.PendingAuthorName,
-            Role = update.Role ?? state.PendingRole,
-            RawRepresentation = update.RawRepresentation,
-            AdditionalProperties = update.AdditionalProperties,
-            ResponseId = update.ResponseId ?? state.PendingResponseId,
-            MessageId = update.MessageId ?? state.PendingMessageId,
-            ConversationId = update.ConversationId ?? state.PendingConversationId,
-            CreatedAt = update.CreatedAt ?? state.PendingCreatedAt,
-            FinishReason = update.FinishReason,
-            ModelId = update.ModelId ?? state.PendingModelId,
-            ContinuationToken = update.ContinuationToken,
-            Contents = normalizedContents
-        };
-        state.ClearPendingHeader();
-        return result;
+        return CreateBackfilledUpdate(update, normalizedContents, state);
     }
 
     private static ChatResponseUpdate ReturnWithHeaderBackfill(
@@ -233,10 +286,18 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
     {
         if (!state.NeedsHeaderBackfill(update))
         {
-            state.ClearPendingHeader();
+            state.MarkAssistantUpdateEmitted();
             return update;
         }
 
+        return CreateBackfilledUpdate(update, contents, state);
+    }
+
+    private static ChatResponseUpdate CreateBackfilledUpdate(
+        ChatResponseUpdate update,
+        IList<AIContent> contents,
+        StreamNormalizationState state)
+    {
         var result = new ChatResponseUpdate
         {
             AuthorName = update.AuthorName ?? state.PendingAuthorName,
@@ -252,7 +313,7 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
             ContinuationToken = update.ContinuationToken,
             Contents = contents
         };
-        state.ClearPendingHeader();
+        state.MarkAssistantUpdateEmitted();
         return result;
     }
 
@@ -300,11 +361,11 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
         return false;
     }
 
-    private static bool HasEmptyTextContent(IList<AIContent> contents)
+    private static bool HasDroppableEmptyTextContent(IList<AIContent> contents)
     {
         foreach (var content in contents)
         {
-            if (content is TextContent tc && string.IsNullOrEmpty(tc.Text))
+            if (content is TextContent tc && IsDroppableEmptyTextContent(tc))
             {
                 return true;
             }
@@ -312,6 +373,12 @@ public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClien
 
         return false;
     }
+
+    private static bool IsDroppableEmptyTextContent(TextContent tc) =>
+        tc.GetType() == typeof(TextContent)
+        && string.IsNullOrEmpty(tc.Text)
+        && tc.Annotations is not { Count: > 0 }
+        && tc.AdditionalProperties is not { Count: > 0 };
 
     private static bool HasNonEmptyAssistantReasoningContent(ChatMessage? message) =>
         message?.Role == ChatRole.Assistant && HasNonEmptyReasoningContent(message.Contents);
