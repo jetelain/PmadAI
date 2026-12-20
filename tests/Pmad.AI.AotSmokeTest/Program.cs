@@ -417,11 +417,15 @@ public static class Program
         {
             throw new InvalidOperationException("ReasoningModelClassifier failed in AOT");
         }
-        var tagParser = new ThinkTagStreamParser();
-        var tagSegments = tagParser.ProcessChunk("<think>step</think>ok");
-        if (tagSegments.Count != 2 || !tagSegments[0].IsReasoning || tagSegments[1].IsReasoning)
+        using var literalThinkClient = new ChatClientBuilder(new LiteralThinkChatClient())
+            .UseOpenAiReasoningNormalization()
+            .Build();
+        var literalThinkResp = await literalThinkClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        var literalThinkMsg = literalThinkResp.Messages[0];
+        if (literalThinkMsg.Contents.OfType<TextReasoningContent>().Any() ||
+            literalThinkMsg.Text != "<think>step</think>ok")
         {
-            throw new InvalidOperationException("ThinkTagStreamParser failed in AOT");
+            throw new InvalidOperationException("OpenAiReasoningNormalizationChatClient altered literal <think> tags in AOT");
         }
         var reasoningUsage = new UsageDetails
         {
@@ -437,7 +441,6 @@ public static class Program
                 opt.ModelId = "gpt-5";
                 opt.DefaultEffort = parsedEffort;
             })
-            .UseReasoningNormalization()
             .Build();
         _ = await reasoningClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
 
@@ -480,6 +483,23 @@ public static class Program
 
         Console.WriteLine("[AOT Smoke Test] ALL AOT CHECKS PASSED SUCCESSFULLY!");
         return 0;
+    }
+
+    private sealed class LiteralThinkChatClient : IChatClient
+    {
+        public ChatClientMetadata Metadata => new("mock", new Uri("http://localhost"), "mock");
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, "<think>step</think>ok")]));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("<think>step</think>ok")] };
+            await Task.Yield();
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
     }
 
     private sealed class MockEchoChatClient : IChatClient
