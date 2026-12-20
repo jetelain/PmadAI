@@ -418,14 +418,14 @@ public static class Program
             throw new InvalidOperationException("ReasoningModelClassifier failed in AOT");
         }
         using var literalThinkClient = new ChatClientBuilder(new LiteralThinkChatClient())
-            .UseReasoningNormalization()
+            .UseOpenAiReasoningNormalization()
             .Build();
         var literalThinkResp = await literalThinkClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
         var literalThinkMsg = literalThinkResp.Messages[0];
         if (literalThinkMsg.Contents.OfType<TextReasoningContent>().Any() ||
             literalThinkMsg.Text != "<think>step</think>ok")
         {
-            throw new InvalidOperationException("ReasoningNormalizationChatClient altered literal <think> tags in AOT");
+            throw new InvalidOperationException("OpenAiReasoningNormalizationChatClient altered literal <think> tags in AOT");
         }
         var reasoningUsage = new UsageDetails
         {
@@ -441,7 +441,6 @@ public static class Program
                 opt.ModelId = "gpt-5";
                 opt.DefaultEffort = parsedEffort;
             })
-            .UseReasoningNormalization()
             .Build();
         _ = await reasoningClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
 

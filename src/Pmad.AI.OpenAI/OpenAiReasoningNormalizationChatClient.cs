@@ -1,25 +1,24 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
 
-namespace Pmad.AI.Reasoning;
+namespace Pmad.AI.OpenAI;
 
 /// <summary>
-/// Normalizing <see cref="DelegatingChatClient"/> that extracts provider-specific raw reasoning metadata
-/// (via optional <see cref="ReasoningNormalizationOptions"/> hooks, deduplicated against existing
-/// <see cref="TextReasoningContent"/>) without interpreting inline <c>&lt;think&gt;</c>/<c>&lt;/think&gt;</c> tags.
-/// All visible <see cref="TextContent"/>—including literal <c>&lt;think&gt;</c>/<c>&lt;/think&gt;</c> tags—is preserved verbatim.
+/// Normalizing <see cref="DelegatingChatClient"/> for OpenAI-compatible endpoints that extracts
+/// non-standard reasoning metadata (<c>delta.reasoning</c>, <c>delta.reasoning_content</c>,
+/// <c>message.reasoning</c>, <c>message.reasoning_content</c>) via <see cref="OpenAiReasoningExtractor"/>
+/// into <see cref="TextReasoningContent"/> (deduplicated against existing reasoning content).
+/// Inline <c>&lt;think&gt;</c>/<c>&lt;/think&gt;</c> tags are never interpreted; all visible
+/// <see cref="TextContent"/> is preserved verbatim.
 /// </summary>
-public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
+public sealed class OpenAiReasoningNormalizationChatClient : DelegatingChatClient
 {
-    private readonly ReasoningNormalizationOptions _options;
-
     /// <summary>
-    /// Initializes a new instance of <see cref="ReasoningNormalizationChatClient"/>.
+    /// Initializes a new instance of <see cref="OpenAiReasoningNormalizationChatClient"/>.
     /// </summary>
-    public ReasoningNormalizationChatClient(IChatClient innerClient, ReasoningNormalizationOptions? options = null)
+    public OpenAiReasoningNormalizationChatClient(IChatClient innerClient)
         : base(innerClient ?? throw new ArgumentNullException(nameof(innerClient)))
     {
-        _options = options ?? new ReasoningNormalizationOptions();
     }
 
     /// <inheritdoc />
@@ -62,9 +61,9 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         }
     }
 
-    private void NormalizeResponse(ChatResponse? response)
+    private static void NormalizeResponse(ChatResponse? response)
     {
-        if (response == null || _options.RawResponseReasoningExtractor == null)
+        if (response == null)
         {
             return;
         }
@@ -72,7 +71,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         bool hasExistingReasoning = response.Messages != null && response.Messages.Any(HasNonEmptyAssistantReasoningContent);
         if (!hasExistingReasoning && response.RawRepresentation != null)
         {
-            var responsePatchReasoning = _options.RawResponseReasoningExtractor(response.RawRepresentation);
+            var responsePatchReasoning = OpenAiReasoningExtractor.TryExtractFromCompletion(response.RawRepresentation);
             if (!string.IsNullOrEmpty(responsePatchReasoning))
             {
                 var firstAssistant = response.Messages?.FirstOrDefault(m => m?.Role == ChatRole.Assistant);
@@ -98,7 +97,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
                     continue;
                 }
 
-                var msgReasoning = _options.RawResponseReasoningExtractor(message.RawRepresentation);
+                var msgReasoning = OpenAiReasoningExtractor.TryExtractFromCompletion(message.RawRepresentation);
                 if (!string.IsNullOrEmpty(msgReasoning))
                 {
                     PrependReasoning(message, msgReasoning);
@@ -149,7 +148,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         }
     }
 
-    private ChatResponseUpdate? NormalizeUpdate(ChatResponseUpdate update, StreamNormalizationState state)
+    private static ChatResponseUpdate? NormalizeUpdate(ChatResponseUpdate update, StreamNormalizationState state)
     {
         if (update.Role is { } role && role != ChatRole.Assistant)
         {
@@ -158,11 +157,9 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
 
         bool updateHasStructuredReasoning = HasNonEmptyReasoningContent(update.Contents);
         string? patchReasoning = null;
-        if (!updateHasStructuredReasoning
-            && _options.RawStreamUpdateReasoningExtractor != null
-            && update.RawRepresentation != null)
+        if (!updateHasStructuredReasoning && update.RawRepresentation != null)
         {
-            patchReasoning = _options.RawStreamUpdateReasoningExtractor(update.RawRepresentation);
+            patchReasoning = OpenAiReasoningExtractor.TryExtractFromStreamUpdate(update.RawRepresentation);
         }
 
         // Fast path: no extracted patch reasoning and no empty TextContent to strip.
@@ -283,7 +280,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         message.Contents.Insert(0, reasoningContent);
     }
 
-    private bool ShouldEmitNormalizedUpdate(ChatResponseUpdate originalUpdate, List<AIContent> normalizedContents, bool hadTextInput)
+    private static bool ShouldEmitNormalizedUpdate(ChatResponseUpdate originalUpdate, List<AIContent> normalizedContents, bool hadTextInput)
     {
         if (normalizedContents.Count > 0 ||
             !hadTextInput ||
@@ -295,7 +292,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         }
 
         if (originalUpdate.RawRepresentation != null
-            && _options.PreserveEmptyStreamUpdatePredicate?.Invoke(originalUpdate.RawRepresentation) == true)
+            && OpenAiReasoningExtractor.HasNonTextPayload(originalUpdate.RawRepresentation))
         {
             return true;
         }

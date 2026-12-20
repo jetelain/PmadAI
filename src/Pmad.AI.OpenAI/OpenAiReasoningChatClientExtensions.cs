@@ -11,7 +11,7 @@ namespace Pmad.AI;
 public static class OpenAiReasoningChatClientExtensions
 {
     /// <summary>
-    /// Adds <see cref="ReasoningNormalizationChatClient"/> configured with
+    /// Adds <see cref="OpenAiReasoningNormalizationChatClient"/> configured with
     /// <see cref="OpenAiReasoningExtractor"/> to extract non-standard <c>delta.reasoning</c>,
     /// <c>message.reasoning</c>, and <c>reasoning_content</c> payloads without interpreting
     /// inline <c>&lt;think&gt;</c>/<c>&lt;/think&gt;</c> tags.
@@ -20,12 +20,7 @@ public static class OpenAiReasoningChatClientExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
 
-        return builder.UseReasoningNormalization(options =>
-        {
-            options.RawResponseReasoningExtractor = OpenAiReasoningExtractor.TryExtractFromCompletion;
-            options.RawStreamUpdateReasoningExtractor = OpenAiReasoningExtractor.TryExtractFromStreamUpdate;
-            options.PreserveEmptyStreamUpdatePredicate = OpenAiReasoningExtractor.HasNonTextPayload;
-        });
+        return builder.Use(static innerClient => new OpenAiReasoningNormalizationChatClient(innerClient));
     }
 
     /// <summary>
