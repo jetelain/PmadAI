@@ -521,6 +521,323 @@ public class OpenAiReasoningNormalizationTests
         Assert.Null(inner.LastOptions.Temperature);
     }
 
+    [Fact]
+    public async Task Streaming_DoesNotLeakDroppedHeaderAcrossNonAssistantUpdate()
+    {
+        var createdAt = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+
+        // Case A: assistant update already emitted, then dropped empty assistant update with old headers,
+        // then Tool update, then next assistant update with null headers.
+        var emittedFirst = new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("Turn 1")] };
+        var droppedAfterEmit = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            AuthorName = "bot-1",
+            ModelId = "m-1",
+            ResponseId = "r-1",
+            MessageId = "msg-1",
+            ConversationId = "conv-1",
+            CreatedAt = createdAt,
+            Contents = [new TextContent(string.Empty)]
+        };
+        var toolUpdateA = new ChatResponseUpdate { Role = ChatRole.Tool, Contents = [new TextContent("tool output")] };
+        var afterToolA = new ChatResponseUpdate { Contents = [new TextContent("Turn 2")] };
+
+        using var clientA = new ChatClientBuilder(new StubStreamChatClient(emittedFirst, droppedAfterEmit, toolUpdateA, afterToolA))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var updatesA = new List<ChatResponseUpdate>();
+        await foreach (var u in clientA.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updatesA.Add(u);
+        }
+
+        Assert.Equal(3, updatesA.Count);
+        Assert.Same(emittedFirst, updatesA[0]);
+        Assert.Same(toolUpdateA, updatesA[1]);
+        Assert.Same(afterToolA, updatesA[2]);
+        Assert.Null(updatesA[2].AuthorName);
+        Assert.Null(updatesA[2].ModelId);
+        Assert.Null(updatesA[2].ResponseId);
+        Assert.Null(updatesA[2].MessageId);
+        Assert.Null(updatesA[2].ConversationId);
+        Assert.Null(updatesA[2].CreatedAt);
+
+        // Case B: dropped empty assistant header chunk with NO prior assistant update in that run,
+        // then Tool update, then next assistant update with null headers.
+        var droppedRaw = new object();
+        var droppedHeaderOnly = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            AuthorName = "bot-1",
+            ModelId = "m-1",
+            ResponseId = "r-1",
+            MessageId = "msg-1",
+            ConversationId = "conv-1",
+            CreatedAt = createdAt,
+            RawRepresentation = droppedRaw,
+            Contents = [new TextContent(string.Empty)]
+        };
+        var toolUpdateB = new ChatResponseUpdate { Role = ChatRole.Tool, Contents = [new TextContent("tool output")] };
+        var afterToolB = new ChatResponseUpdate { Contents = [new TextContent("Turn 2")] };
+
+        using var clientB = new ChatClientBuilder(new StubStreamChatClient(droppedHeaderOnly, toolUpdateB, afterToolB))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var updatesB = new List<ChatResponseUpdate>();
+        await foreach (var u in clientB.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updatesB.Add(u);
+        }
+
+        Assert.Equal(3, updatesB.Count);
+        Assert.Equal(ChatRole.Assistant, updatesB[0].Role);
+        Assert.Equal("bot-1", updatesB[0].AuthorName);
+        Assert.Equal("m-1", updatesB[0].ModelId);
+        Assert.Equal("r-1", updatesB[0].ResponseId);
+        Assert.Equal("msg-1", updatesB[0].MessageId);
+        Assert.Equal("conv-1", updatesB[0].ConversationId);
+        Assert.Equal(createdAt, updatesB[0].CreatedAt);
+        Assert.Same(droppedRaw, updatesB[0].RawRepresentation);
+        Assert.Empty(updatesB[0].Contents);
+        Assert.Same(toolUpdateB, updatesB[1]);
+        Assert.Same(afterToolB, updatesB[2]);
+        Assert.Null(updatesB[2].AuthorName);
+        Assert.Null(updatesB[2].ModelId);
+        Assert.Null(updatesB[2].ResponseId);
+        Assert.Null(updatesB[2].MessageId);
+        Assert.Null(updatesB[2].ConversationId);
+        Assert.Null(updatesB[2].CreatedAt);
+    }
+
+    [Fact]
+    public async Task Streaming_FlushesDroppedHeaderAtEndOfStream_OnlyWhenNoAssistantUpdateWasEmitted()
+    {
+        var createdAt = new DateTimeOffset(2026, 12, 20, 12, 30, 0, TimeSpan.Zero);
+        var raw = new object();
+
+        // Case A: only an empty-text assistant update carrying headers.
+        var headerOnly = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            AuthorName = "bot",
+            ModelId = "m1",
+            ResponseId = "r1",
+            MessageId = "msg1",
+            ConversationId = "conv1",
+            CreatedAt = createdAt,
+            RawRepresentation = raw,
+            Contents = [new TextContent(string.Empty)]
+        };
+
+        using var clientA = new ChatClientBuilder(new StubStreamChatClient(headerOnly))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var updatesA = new List<ChatResponseUpdate>();
+        await foreach (var u in clientA.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updatesA.Add(u);
+        }
+
+        var flushed = Assert.Single(updatesA);
+        Assert.Equal(ChatRole.Assistant, flushed.Role);
+        Assert.Equal("bot", flushed.AuthorName);
+        Assert.Equal("m1", flushed.ModelId);
+        Assert.Equal("r1", flushed.ResponseId);
+        Assert.Equal("msg1", flushed.MessageId);
+        Assert.Equal("conv1", flushed.ConversationId);
+        Assert.Equal(createdAt, flushed.CreatedAt);
+        Assert.Same(raw, flushed.RawRepresentation);
+        Assert.Empty(flushed.Contents);
+
+        // Case B: emitted "Hello" followed by trailing empty-text assistant update with same headers.
+        var hello = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            AuthorName = "bot",
+            ModelId = "m1",
+            ResponseId = "r1",
+            MessageId = "msg1",
+            ConversationId = "conv1",
+            CreatedAt = createdAt,
+            Contents = [new TextContent("Hello")]
+        };
+        var trailingEmpty = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            AuthorName = "bot",
+            ModelId = "m1",
+            ResponseId = "r1",
+            MessageId = "msg1",
+            ConversationId = "conv1",
+            CreatedAt = createdAt,
+            Contents = [new TextContent(string.Empty)]
+        };
+
+        using var clientB = new ChatClientBuilder(new StubStreamChatClient(hello, trailingEmpty))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var updatesB = new List<ChatResponseUpdate>();
+        await foreach (var u in clientB.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updatesB.Add(u);
+        }
+
+        var singleB = Assert.Single(updatesB);
+        Assert.Same(hello, singleB);
+
+        // Case C: bare empty-text assistant update with no header properties.
+        var bareEmpty = new ChatResponseUpdate { Contents = [new TextContent(string.Empty)] };
+        using var clientC = new ChatClientBuilder(new StubStreamChatClient(bareEmpty))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var updatesC = new List<ChatResponseUpdate>();
+        await foreach (var u in clientC.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updatesC.Add(u);
+        }
+
+        Assert.Empty(updatesC);
+    }
+
+    [Fact]
+    public async Task Streaming_PreservesEmptyTextContent_WhenItCarriesAnnotationsOrAdditionalProperties()
+    {
+        var annotation = new AIAnnotation();
+        var annotatedEmpty = new TextContent(string.Empty) { Annotations = [annotation] };
+        var propertiesEmpty = new TextContent(string.Empty)
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["k"] = "v" }
+        };
+
+        var u1 = new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [annotatedEmpty] };
+        var u2 = new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [propertiesEmpty] };
+
+        using var client = new ChatClientBuilder(new StubStreamChatClient(u1, u2))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var u in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updates.Add(u);
+        }
+
+        Assert.Equal(2, updates.Count);
+        Assert.Same(u1, updates[0]);
+        Assert.Same(annotatedEmpty, Assert.Single(updates[0].Contents.OfType<TextContent>()));
+        Assert.Contains(annotation, updates[0].Contents[0].Annotations!);
+        Assert.Same(u2, updates[1]);
+        Assert.Same(propertiesEmpty, Assert.Single(updates[1].Contents.OfType<TextContent>()));
+        Assert.Equal("v", updates[1].Contents[0].AdditionalProperties!["k"]);
+    }
+
+    [Fact]
+    public async Task Streaming_ExtractsDeltaReasoning_WhenCombinedWithEmptyOrNonEmptyTextContent()
+    {
+        const string chunk1Json = """
+            {"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"qwen3","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"Step 1"},"finish_reason":null}]}
+            """;
+        const string chunk2Json = """
+            {"id":"c1","object":"chat.completion.chunk","created":1700000000,"model":"qwen3","choices":[{"index":0,"delta":{"reasoning":"Step 2","content":"Answer"},"finish_reason":"stop"}]}
+            """;
+
+        var raw1 = ModelReaderWriter.Read<StreamingChatCompletionUpdate>(BinaryData.FromString(chunk1Json))!;
+        var raw2 = ModelReaderWriter.Read<StreamingChatCompletionUpdate>(BinaryData.FromString(chunk2Json))!;
+
+        var inner = new StubStreamChatClient(
+            new ChatResponseUpdate { Role = ChatRole.Assistant, RawRepresentation = raw1, Contents = [new TextContent(string.Empty)] },
+            new ChatResponseUpdate { Role = ChatRole.Assistant, RawRepresentation = raw2, FinishReason = ChatFinishReason.Stop, Contents = [new TextContent("Answer")] });
+
+        using var client = new ChatClientBuilder(inner)
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var u in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updates.Add(u);
+        }
+
+        Assert.Equal(2, updates.Count);
+
+        var c1 = Assert.Single(updates[0].Contents);
+        Assert.Equal("Step 1", Assert.IsType<TextReasoningContent>(c1).Text);
+
+        Assert.Equal(2, updates[1].Contents.Count);
+        Assert.Equal("Step 2", Assert.IsType<TextReasoningContent>(updates[1].Contents[0]).Text);
+        Assert.Equal("Answer", Assert.IsType<TextContent>(updates[1].Contents[1]).Text);
+    }
+
+    [Fact]
+    public async Task NonStreaming_AppendsReasoningMessage_WhenMessagesListIsReadOnlyAndHasNoAssistant()
+    {
+        const string completionJson = """
+            {"id":"cmpl-ro","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning":"recovered plan","content":"ok"},"finish_reason":"stop"}]}
+            """;
+        var raw = ModelReaderWriter.Read<ChatCompletion>(BinaryData.FromString(completionJson))!;
+
+        var toolOnlyReadOnly = new ChatResponse(Array.AsReadOnly([new ChatMessage(ChatRole.Tool, [new TextContent("tool out")])]))
+        {
+            RawRepresentation = raw
+        };
+        Assert.True(toolOnlyReadOnly.Messages.IsReadOnly);
+
+        using var client1 = new ChatClientBuilder(new StubStreamChatClient(toolOnlyReadOnly))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+        var result1 = await client1.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+
+        Assert.Equal(2, result1.Messages.Count);
+        Assert.Equal(ChatRole.Tool, result1.Messages[0].Role);
+        Assert.Equal("tool out", Assert.Single(result1.Messages[0].Contents.OfType<TextContent>()).Text);
+        Assert.Equal(ChatRole.Assistant, result1.Messages[1].Role);
+        Assert.Equal("recovered plan", Assert.Single(result1.Messages[1].Contents.OfType<TextReasoningContent>()).Text);
+
+        var emptyReadOnly = new ChatResponse(Array.Empty<ChatMessage>())
+        {
+            RawRepresentation = raw
+        };
+        Assert.True(emptyReadOnly.Messages.IsReadOnly);
+
+        using var client2 = new ChatClientBuilder(new StubStreamChatClient(emptyReadOnly))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+        var result2 = await client2.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+
+        var appended = Assert.Single(result2.Messages);
+        Assert.Equal(ChatRole.Assistant, appended.Role);
+        Assert.Equal("recovered plan", Assert.Single(appended.Contents.OfType<TextReasoningContent>()).Text);
+    }
+
+    [Fact]
+    public async Task NonStreaming_DoesNotDuplicateResponseReasoning_WhenAssistantAlreadyHasTextReasoningContent()
+    {
+        const string completionJson = """
+            {"id":"cmpl-dup","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","reasoning":"plan","content":"ok"},"finish_reason":"stop"}]}
+            """;
+        var raw = ModelReaderWriter.Read<ChatCompletion>(BinaryData.FromString(completionJson))!;
+        var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, [new TextReasoningContent("plan"), new TextContent("ok")]))
+        {
+            RawRepresentation = raw
+        };
+
+        using var client = new ChatClientBuilder(new StubStreamChatClient(response))
+            .UseOpenAiReasoningNormalization()
+            .Build();
+        var result = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+
+        var msg = Assert.Single(result.Messages);
+        var trc = Assert.Single(msg.Contents.OfType<TextReasoningContent>());
+        Assert.Equal("plan", trc.Text);
+        Assert.Equal("ok", Assert.Single(msg.Contents.OfType<TextContent>()).Text);
+    }
+
     private sealed class StubStreamChatClient : IChatClient
     {
         private readonly ChatResponse? _response;

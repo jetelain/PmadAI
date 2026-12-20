@@ -54,8 +54,9 @@ public static class OpenAiReasoningExtractor
 
     /// <summary>
     /// Returns <see langword="true"/> when <paramref name="rawRepresentation"/> is a
-    /// <see cref="StreamingChatCompletionUpdate"/> carrying tool-call deltas, usage, or finish reason
-    /// that should not be dropped when text content is buffered.
+    /// <see cref="StreamingChatCompletionUpdate"/> carrying non-text payloads (tool-call deltas,
+    /// usage, finish reason, refusal, or output audio) that should not be dropped when an update
+    /// contains only empty text content.
     /// </summary>
     public static bool HasNonTextPayload(object? rawRepresentation)
     {
