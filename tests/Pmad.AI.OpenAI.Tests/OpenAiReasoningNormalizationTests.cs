@@ -72,6 +72,69 @@ public class OpenAiReasoningNormalizationTests
     }
 
     [Fact]
+    public async Task Streaming_PreservesLiteralThinkTagsVerbatim_WhenNoRawReasoningFieldPresent()
+    {
+        const string chunk1Json = """
+            {"id":"c2","object":"chat.completion.chunk","created":1700000000,"model":"qwen3","choices":[{"index":0,"delta":{"role":"assistant","content":"Spec says `<thi"},"finish_reason":null}]}
+            """;
+        const string chunk2Json = """
+            {"id":"c2","object":"chat.completion.chunk","created":1700000000,"model":"qwen3","choices":[{"index":0,"delta":{"content":"nk>...</think>` and <think>literal</think>"},"finish_reason":"stop"}]}
+            """;
+
+        var raw1 = ModelReaderWriter.Read<StreamingChatCompletionUpdate>(BinaryData.FromString(chunk1Json))!;
+        var raw2 = ModelReaderWriter.Read<StreamingChatCompletionUpdate>(BinaryData.FromString(chunk2Json))!;
+
+        var inner = new StubStreamChatClient(
+            new ChatResponseUpdate { Role = ChatRole.Assistant, RawRepresentation = raw1, Contents = [new TextContent("Spec says `<thi")] },
+            new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                RawRepresentation = raw2,
+                FinishReason = ChatFinishReason.Stop,
+                Contents = [new TextContent("nk>...</think>` and <think>literal</think>")]
+            });
+
+        using var client = new ChatClientBuilder(inner)
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "hi")]))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Equal(2, updates.Count);
+        Assert.Empty(updates.SelectMany(u => u.Contents).OfType<TextReasoningContent>());
+        Assert.Equal(
+            "Spec says `<think>...</think>` and <think>literal</think>",
+            string.Concat(updates.SelectMany(u => u.Contents).OfType<TextContent>().Select(t => t.Text)));
+    }
+
+    [Fact]
+    public async Task NonStreaming_PreservesLiteralThinkTagsVerbatim_WhenNoRawReasoningFieldPresent()
+    {
+        const string completionJson = """
+            {"id":"cmpl-lit","object":"chat.completion","created":1700000000,"model":"qwen3","choices":[{"index":0,"message":{"role":"assistant","content":"<think>Inline trace</think>Visible reply"},"finish_reason":"stop"}]}
+            """;
+        var raw = ModelReaderWriter.Read<ChatCompletion>(BinaryData.FromString(completionJson))!;
+        var inner = new StubStreamChatClient(
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, [new TextContent("<think>Inline trace</think>Visible reply")]))
+            {
+                RawRepresentation = raw
+            });
+
+        using var client = new ChatClientBuilder(inner)
+            .UseOpenAiReasoningNormalization()
+            .Build();
+
+        var response = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+        var msg = Assert.Single(response.Messages);
+        Assert.Empty(msg.Contents.OfType<TextReasoningContent>());
+        Assert.Equal("<think>Inline trace</think>Visible reply", Assert.Single(msg.Contents.OfType<TextContent>()).Text);
+    }
+
+    [Fact]
     public async Task NonStreaming_ExtractsMessageReasoning_AndPreservesLiteralThinkTags()
     {
         const string completionWithReasoning = """

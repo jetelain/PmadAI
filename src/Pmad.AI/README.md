@@ -78,7 +78,7 @@ Targeting `.NET 10.0` with `<IsAotCompatible>true</IsAotCompatible>`, `Pmad.AI` 
 
 - **Reasoning Middleware, Classifiers & Ollama Capability Parsing (`Pmad.AI.Reasoning`)**:
   - `ReasoningOptionsChatClient` (`.UseReasoningOptions(...)`): applies default `ReasoningOptions`, gates `ChatOptions.Reasoning` on model capability, suppresses unsupported `Temperature`, and exposes `ConfigureProviderOptions` (with `PopulateChatOptionsReasoning = false` for SDKs like `OllamaSharp` / `GeminiDotnet` that also read `ChatOptions.Reasoning`).
-  - `ReasoningNormalizationChatClient` (`.UseReasoningNormalization(...)`) & `ThinkTagStreamParser`: normalizes cross-chunk inline `<think>...</think>` tags and optional provider raw-representation hooks (such as `Pmad.AI.OpenAI`'s `UseOpenAiReasoningNormalization()`) into `TextReasoningContent`, preserving literal `<think>` tags once structured reasoning is active.
+  - `ReasoningNormalizationChatClient` (`.UseReasoningNormalization(...)`): normalizes optional provider raw-representation reasoning hooks (such as `Pmad.AI.OpenAI`'s `UseOpenAiReasoningNormalization()`) into `TextReasoningContent` without parsing inline `<think>`/`</think>` tags, leaving tag interpretation to the inference provider.
   - `ReasoningModelClassifier`, `ReasoningEffortParser`, `OllamaShowParser`, `ModelThinkingCapability`, `OllamaThinkingEffortMapper`, and `UsageDetails.GetEffectiveReasoningTokenCount()`.
 
 ---
@@ -105,7 +105,7 @@ dotnet add package Pmad.AI
 | **`Pmad.AI.Transcripts`** | Audit-grade Markdown transcript logging | `VerbatimTranscriptChatClient`, `VerbatimTranscriptOptions` |
 | **`Pmad.AI.Tokens`** | Fast zero-allocation token estimation | `HeuristicTokenEstimator` |
 | **`Pmad.AI.Vision`** | Zero-KV-loss multimodal tool injection, vision tool, header inspection, and token budgeting | `VisionTool`, `IVisionImageSourceResolver`, `MultimodalToolInjectionChatClient`, `MultimodalAttachmentQueue`, `ImageHeaderInspector`, `VisionTokenEstimator`, `PassThroughVisionImageNormalizer` |
-| **`Pmad.AI.Reasoning`** | Reasoning option gating, `<think>` stream normalization, model classifiers, and Ollama `/api/show` parsing | `ReasoningOptionsChatClient`, `ReasoningNormalizationChatClient`, `ThinkTagStreamParser`, `ReasoningModelClassifier`, `ReasoningEffortParser`, `OllamaShowParser`, `ModelThinkingCapability`, `OllamaThinkingEffortMapper`, `UsageDetailsReasoningExtensions` |
+| **`Pmad.AI.Reasoning`** | Reasoning option gating, provider reasoning metadata normalization, model classifiers, and Ollama `/api/show` parsing | `ReasoningOptionsChatClient`, `ReasoningNormalizationChatClient`, `ReasoningModelClassifier`, `ReasoningEffortParser`, `OllamaShowParser`, `ModelThinkingCapability`, `OllamaThinkingEffortMapper`, `UsageDetailsReasoningExtensions` |
 
 ---
 

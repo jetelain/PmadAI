@@ -6,10 +6,8 @@ namespace Pmad.AI.Reasoning;
 /// <summary>
 /// Normalizing <see cref="DelegatingChatClient"/> that extracts provider-specific raw reasoning metadata
 /// (via optional <see cref="ReasoningNormalizationOptions"/> hooks, deduplicated against existing
-/// <see cref="TextReasoningContent"/>) and routes inline <c>&lt;think&gt;...&lt;/think&gt;</c> blocks—including
-/// tags split across streaming chunk boundaries—into <see cref="TextReasoningContent"/> updates.
-/// Once structured reasoning is observed on a response or stream, literal <c>&lt;think&gt;</c> tags
-/// in visible text are preserved verbatim.
+/// <see cref="TextReasoningContent"/>) without interpreting inline <c>&lt;think&gt;</c>/<c>&lt;/think&gt;</c> tags.
+/// All visible <see cref="TextContent"/>—including literal <c>&lt;think&gt;</c>/<c>&lt;/think&gt;</c> tags—is preserved verbatim.
 /// </summary>
 public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
 {
@@ -42,8 +40,6 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var state = new StreamNormalizationState();
-        string? lastModelId = null;
-        string? lastResponseId = null;
 
         await foreach (var update in base.GetStreamingResponseAsync(chatMessages, options, cancellationToken).ConfigureAwait(false))
         {
@@ -54,17 +50,9 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
 
             if (update.Role is { } role && role != ChatRole.Assistant)
             {
-                if (!state.HasStructuredReasoning && state.Parser.Flush() is { } pending && !string.IsNullOrEmpty(pending.Text))
-                {
-                    yield return BuildFlushedUpdate(pending, state, lastModelId, lastResponseId);
-                }
-
                 yield return update;
                 continue;
             }
-
-            lastModelId = update.ModelId ?? lastModelId;
-            lastResponseId = update.ResponseId ?? lastResponseId;
 
             var normalized = NormalizeUpdate(update, state);
             if (normalized != null)
@@ -72,155 +60,48 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
                 yield return normalized;
             }
         }
-
-        if (!state.HasStructuredReasoning && state.Parser.Flush() is { } flushed && !string.IsNullOrEmpty(flushed.Text))
-        {
-            yield return BuildFlushedUpdate(flushed, state, lastModelId, lastResponseId);
-        }
-    }
-
-    private static ChatResponseUpdate BuildFlushedUpdate(
-        (string Text, bool IsReasoning) flushed,
-        StreamNormalizationState state,
-        string? lastModelId,
-        string? lastResponseId)
-    {
-        var update = new ChatResponseUpdate
-        {
-            Role = state.PendingRole ?? ChatRole.Assistant,
-            AuthorName = state.PendingAuthorName,
-            ModelId = state.PendingModelId ?? lastModelId,
-            ResponseId = state.PendingResponseId ?? lastResponseId,
-            MessageId = state.PendingMessageId,
-            ConversationId = state.PendingConversationId,
-            CreatedAt = state.PendingCreatedAt,
-            Contents =
-            [
-                flushed.IsReasoning
-                    ? new TextReasoningContent(flushed.Text)
-                    : new TextContent(flushed.Text)
-            ]
-        };
-        state.ClearPendingHeader();
-        return update;
     }
 
     private void NormalizeResponse(ChatResponse? response)
     {
-        if (response == null)
+        if (response == null || _options.RawResponseReasoningExtractor == null)
         {
             return;
         }
 
         bool hasExistingReasoning = response.Messages != null && response.Messages.Any(HasNonEmptyAssistantReasoningContent);
-        if (_options.RawResponseReasoningExtractor != null)
+        if (!hasExistingReasoning && response.RawRepresentation != null)
         {
-            if (!hasExistingReasoning && response.RawRepresentation != null)
+            var responsePatchReasoning = _options.RawResponseReasoningExtractor(response.RawRepresentation);
+            if (!string.IsNullOrEmpty(responsePatchReasoning))
             {
-                var responsePatchReasoning = _options.RawResponseReasoningExtractor(response.RawRepresentation);
-                if (!string.IsNullOrEmpty(responsePatchReasoning))
+                var firstAssistant = response.Messages?.FirstOrDefault(m => m?.Role == ChatRole.Assistant);
+                if (firstAssistant != null)
                 {
-                    var firstAssistant = response.Messages?.FirstOrDefault(m => m?.Role == ChatRole.Assistant);
-                    if (firstAssistant != null)
-                    {
-                        PrependReasoning(firstAssistant, responsePatchReasoning);
-                    }
-                    else if (response.Messages != null && !response.Messages.IsReadOnly)
-                    {
-                        response.Messages.Add(new ChatMessage(ChatRole.Assistant, [new TextReasoningContent(responsePatchReasoning)]));
-                    }
+                    PrependReasoning(firstAssistant, responsePatchReasoning);
                 }
-            }
-
-            if (response.Messages != null)
-            {
-                foreach (var message in response.Messages)
+                else if (response.Messages != null && !response.Messages.IsReadOnly)
                 {
-                    if (message?.Role != ChatRole.Assistant
-                        || message.RawRepresentation == null
-                        || HasNonEmptyReasoningContent(message.Contents))
-                    {
-                        continue;
-                    }
-
-                    var msgReasoning = _options.RawResponseReasoningExtractor(message.RawRepresentation);
-                    if (!string.IsNullOrEmpty(msgReasoning))
-                    {
-                        PrependReasoning(message, msgReasoning);
-                    }
+                    response.Messages.Add(new ChatMessage(ChatRole.Assistant, [new TextReasoningContent(responsePatchReasoning)]));
                 }
             }
         }
 
-        if (response.Messages == null || response.Messages.Any(HasNonEmptyAssistantReasoningContent))
+        if (response.Messages != null)
         {
-            return;
-        }
-
-        foreach (var message in response.Messages)
-        {
-            if (message == null || message.Role != ChatRole.Assistant || message.Contents == null || message.Contents.Count == 0)
+            foreach (var message in response.Messages)
             {
-                continue;
-            }
-
-            if (!message.Contents.Any(c => c is TextContent tc && !string.IsNullOrEmpty(tc.Text)))
-            {
-                continue;
-            }
-
-            var parser = new ThinkTagStreamParser();
-            var normalizedContents = new List<AIContent>(message.Contents.Count);
-            bool modified = false;
-            foreach (var content in message.Contents)
-            {
-                if (content is TextContent tc && !string.IsNullOrEmpty(tc.Text))
+                if (message?.Role != ChatRole.Assistant
+                    || message.RawRepresentation == null
+                    || HasNonEmptyReasoningContent(message.Contents))
                 {
-                    var segments = parser.ProcessChunk(tc.Text);
-                    if (segments.Count == 1
-                        && !segments[0].IsReasoning
-                        && segments[0].Text == tc.Text
-                        && !parser.HasPending)
-                    {
-                        normalizedContents.Add(tc);
-                    }
-                    else
-                    {
-                        modified = true;
-                        AppendSegments(normalizedContents, segments);
-                    }
+                    continue;
                 }
-                else
+
+                var msgReasoning = _options.RawResponseReasoningExtractor(message.RawRepresentation);
+                if (!string.IsNullOrEmpty(msgReasoning))
                 {
-                    if (FlushInto(normalizedContents, parser))
-                    {
-                        modified = true;
-                    }
-
-                    normalizedContents.Add(content);
-                }
-            }
-
-            if (FlushInto(normalizedContents, parser))
-            {
-                modified = true;
-            }
-
-            if (!modified)
-            {
-                continue;
-            }
-
-            if (message.Contents.IsReadOnly)
-            {
-                message.Contents = normalizedContents;
-            }
-            else
-            {
-                message.Contents.Clear();
-                foreach (var item in normalizedContents)
-                {
-                    message.Contents.Add(item);
+                    PrependReasoning(message, msgReasoning);
                 }
             }
         }
@@ -228,9 +109,6 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
 
     private sealed class StreamNormalizationState
     {
-        public ThinkTagStreamParser Parser { get; } = new();
-        public bool HasStructuredReasoning { get; private set; }
-
         public ChatRole? PendingRole { get; private set; }
         public string? PendingAuthorName { get; private set; }
         public string? PendingModelId { get; private set; }
@@ -269,17 +147,6 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
             PendingConversationId = null;
             PendingCreatedAt = null;
         }
-
-        public bool MarkStructuredReasoningActive(List<AIContent> destination)
-        {
-            if (HasStructuredReasoning)
-            {
-                return false;
-            }
-
-            HasStructuredReasoning = true;
-            return FlushInto(destination, Parser);
-        }
     }
 
     private ChatResponseUpdate? NormalizeUpdate(ChatResponseUpdate update, StreamNormalizationState state)
@@ -296,59 +163,17 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
             && update.RawRepresentation != null)
         {
             patchReasoning = _options.RawStreamUpdateReasoningExtractor(update.RawRepresentation);
-            if (!string.IsNullOrEmpty(patchReasoning))
-            {
-                updateHasStructuredReasoning = true;
-            }
         }
 
-        bool hadPendingBeforeStructured = updateHasStructuredReasoning
-            && !state.HasStructuredReasoning
-            && state.Parser.HasPending;
-
-        // Fast path A: structured reasoning already active (or just activated with no pending buffer)
-        // and no extracted patch reasoning or empty TextContent to strip.
-        if ((state.HasStructuredReasoning || (updateHasStructuredReasoning && !hadPendingBeforeStructured))
-            && string.IsNullOrEmpty(patchReasoning)
-            && update.Contents is { Count: > 0 } fastContents
-            && !HasEmptyTextContent(fastContents))
+        // Fast path: no extracted patch reasoning and no empty TextContent to strip.
+        if (string.IsNullOrEmpty(patchReasoning)
+            && (update.Contents == null || !HasEmptyTextContent(update.Contents)))
         {
-            if (updateHasStructuredReasoning && !state.HasStructuredReasoning)
-            {
-                state.MarkStructuredReasoningActive([]);
-            }
-
-            return ReturnWithHeaderBackfill(update, update.Contents, state);
-        }
-
-        // Fast path B: single non-empty TextContent chunk with no structured reasoning or pending tag.
-        List<(string Text, bool IsReasoning)>? precomputedSegments = null;
-        TextContent? precomputedSource = null;
-        if (!updateHasStructuredReasoning
-            && !state.HasStructuredReasoning
-            && string.IsNullOrEmpty(patchReasoning)
-            && !state.Parser.HasPending
-            && update.Contents is [TextContent singleText]
-            && !string.IsNullOrEmpty(singleText.Text))
-        {
-            precomputedSegments = state.Parser.ProcessChunk(singleText.Text);
-            precomputedSource = singleText;
-            if (precomputedSegments.Count == 1
-                && !precomputedSegments[0].IsReasoning
-                && string.Equals(precomputedSegments[0].Text, singleText.Text, StringComparison.Ordinal)
-                && !state.Parser.HasPending)
-            {
-                return ReturnWithHeaderBackfill(update, update.Contents, state);
-            }
+            return ReturnWithHeaderBackfill(update, update.Contents ?? [], state);
         }
 
         var normalizedContents = new List<AIContent>();
         bool hadTextInput = false;
-
-        if (updateHasStructuredReasoning)
-        {
-            state.MarkStructuredReasoningActive(normalizedContents);
-        }
 
         if (!string.IsNullOrEmpty(patchReasoning))
         {
@@ -364,33 +189,8 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
                     hadTextInput = true;
                     if (!string.IsNullOrEmpty(tc.Text))
                     {
-                        if (state.HasStructuredReasoning)
-                        {
-                            normalizedContents.Add(tc);
-                        }
-                        else
-                        {
-                            var segments = ReferenceEquals(tc, precomputedSource) && precomputedSegments != null
-                                ? precomputedSegments
-                                : state.Parser.ProcessChunk(tc.Text);
-                            if (segments.Count == 1
-                                && !segments[0].IsReasoning
-                                && string.Equals(segments[0].Text, tc.Text, StringComparison.Ordinal)
-                                && !state.Parser.HasPending)
-                            {
-                                normalizedContents.Add(tc);
-                            }
-                            else
-                            {
-                                AppendSegments(normalizedContents, segments);
-                            }
-                        }
+                        normalizedContents.Add(tc);
                     }
-                }
-                else if (content is FunctionCallContent)
-                {
-                    FlushInto(normalizedContents, state.Parser);
-                    normalizedContents.Add(content);
                 }
                 else
                 {
@@ -401,19 +201,7 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         else if (!string.IsNullOrEmpty(update.Text))
         {
             hadTextInput = true;
-            if (state.HasStructuredReasoning)
-            {
-                normalizedContents.Add(new TextContent(update.Text));
-            }
-            else
-            {
-                AppendSegments(normalizedContents, state.Parser.ProcessChunk(update.Text));
-            }
-        }
-
-        if (update.FinishReason != null)
-        {
-            FlushInto(normalizedContents, state.Parser);
+            normalizedContents.Add(new TextContent(update.Text));
         }
 
         if (!ShouldEmitNormalizedUpdate(update, normalizedContents, hadTextInput))
@@ -509,32 +297,6 @@ public sealed class ReasoningNormalizationChatClient : DelegatingChatClient
         if (originalUpdate.RawRepresentation != null
             && _options.PreserveEmptyStreamUpdatePredicate?.Invoke(originalUpdate.RawRepresentation) == true)
         {
-            return true;
-        }
-
-        return false;
-    }
-
-    private static void AppendSegments(List<AIContent> destination, List<(string Text, bool IsReasoning)> segments)
-    {
-        foreach (var (text, isReasoning) in segments)
-        {
-            if (string.IsNullOrEmpty(text))
-            {
-                continue;
-            }
-
-            destination.Add(isReasoning ? new TextReasoningContent(text) : new TextContent(text));
-        }
-    }
-
-    private static bool FlushInto(List<AIContent> destination, ThinkTagStreamParser parser)
-    {
-        if (parser.Flush() is { } flushed && !string.IsNullOrEmpty(flushed.Text))
-        {
-            destination.Add(flushed.IsReasoning
-                ? new TextReasoningContent(flushed.Text)
-                : new TextContent(flushed.Text));
             return true;
         }
 

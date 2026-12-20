@@ -13,8 +13,8 @@ public static class OpenAiReasoningChatClientExtensions
     /// <summary>
     /// Adds <see cref="ReasoningNormalizationChatClient"/> configured with
     /// <see cref="OpenAiReasoningExtractor"/> to extract non-standard <c>delta.reasoning</c>,
-    /// <c>message.reasoning</c>, and <c>reasoning_content</c> payloads in addition to
-    /// inline <c>&lt;think&gt;...&lt;/think&gt;</c> tags.
+    /// <c>message.reasoning</c>, and <c>reasoning_content</c> payloads without interpreting
+    /// inline <c>&lt;think&gt;</c>/<c>&lt;/think&gt;</c> tags.
     /// </summary>
     public static ChatClientBuilder UseOpenAiReasoningNormalization(this ChatClientBuilder builder)
     {

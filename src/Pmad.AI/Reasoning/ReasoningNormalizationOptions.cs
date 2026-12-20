@@ -21,7 +21,7 @@ public sealed class ReasoningNormalizationOptions
 
     /// <summary>
     /// Optional predicate evaluated on a streaming update's <c>RawRepresentation</c> to preserve
-    /// updates that appear empty after text buffering (for example, updates carrying only tool-call deltas or usage).
+    /// updates that appear empty after empty text stripping (for example, updates carrying only tool-call deltas or usage).
     /// </summary>
     public Func<object?, bool>? PreserveEmptyStreamUpdatePredicate { get; set; }
 }

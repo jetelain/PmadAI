@@ -10,8 +10,8 @@ public static class ReasoningNormalizationChatClientExtensions
 {
     /// <summary>
     /// Adds <see cref="ReasoningNormalizationChatClient"/> middleware to the chat client pipeline
-    /// to normalize inline <c>&lt;think&gt;</c> tags and provider-specific reasoning metadata into
-    /// <see cref="TextReasoningContent"/> updates.
+    /// to normalize provider-specific raw reasoning metadata into <see cref="TextReasoningContent"/> updates
+    /// without interpreting inline <c>&lt;think&gt;</c>/<c>&lt;/think&gt;</c> tags.
     /// </summary>
     public static ChatClientBuilder UseReasoningNormalization(
         this ChatClientBuilder builder,
