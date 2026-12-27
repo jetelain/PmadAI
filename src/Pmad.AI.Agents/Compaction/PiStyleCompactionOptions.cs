@@ -53,6 +53,9 @@ public sealed class PiStyleCompactionOptions
     /// <summary>Default cold-cache resumption compaction threshold (128k tokens).</summary>
     public const int DefaultColdResumeThresholdTokens = 131_072;
 
+    /// <summary>Default exclusion reason recorded on compacted <see cref="Microsoft.Agents.AI.Compaction.CompactionMessageGroup"/> entries.</summary>
+    public const string DefaultExcludeReason = "PiStyleCompaction";
+
     /// <summary>Token budget reserved for the summarizer system prompt, previous summary, and XML template overhead.</summary>
     public const int SummarizerPromptOverheadReserveTokens = 4_000;
 
@@ -139,7 +142,7 @@ public sealed class PiStyleCompactionOptions
     public string? CheckpointPreamble { get; set; }
 
     /// <summary>Exclusion reason recorded on compacted <see cref="Microsoft.Agents.AI.Compaction.CompactionMessageGroup"/> entries.</summary>
-    public string ExcludeReason { get; set; } = "PiStyleCompaction";
+    public string ExcludeReason { get; set; } = DefaultExcludeReason;
 
     /// <summary>System prompt sent to the summarizer LLM.</summary>
     public string SummarizationSystemPrompt { get; set; } = PiStyleCompactionPrompts.DefaultSystemPrompt;

@@ -900,6 +900,8 @@ public sealed class PiStyleCompactionStrategyTests
         {
             AdditionalProperties = new AdditionalPropertiesDictionary { ["resolution_source"] = "AgentProfile" }
         };
+        Assert.Equal("PiStyleCompaction", PiStyleCompactionOptions.DefaultExcludeReason);
+        Assert.Equal(PiStyleCompactionOptions.DefaultExcludeReason, options.ExcludeReason);
         Assert.Equal(PiStyleCompactionPrompts.DefaultCheckpointPreamble, options.ResolveEffectiveCheckpointPreamble());
         Assert.StartsWith(ConversationSerializer.DefaultCheckpointHeader, PiStyleCompactionPrompts.DefaultCheckpointPreamble, StringComparison.Ordinal);
 
@@ -921,5 +923,178 @@ public sealed class PiStyleCompactionStrategyTests
 
         var index = PiStyleCompactionStrategy.CreateIndex(messages);
         Assert.Contains(index.Groups, PiStyleCompactionStrategy.IsSummaryGroup);
+    }
+
+    [Fact]
+    public async Task CompactAsync_ConstructorLoggerPreferredOverNullLoggerFromMaf()
+    {
+        var ctorLogger = new CapturingLogger();
+        var options = new PiStyleCompactionOptions
+        {
+            ContextWindowTokens = 600,
+            ReserveTokens = 100,
+            KeepRecentTokens = 100,
+            SafetyMarginTokens = 50
+        };
+        var strategy = new PiStyleCompactionStrategy(options, summarizerClient: null, ctorLogger);
+        var index = PiStyleCompactionStrategy.CreateIndex(BuildLongConversation(turns: 5, fillerLength: 400));
+
+        Assert.True(await strategy.CompactAsync(index, NullLogger.Instance, CancellationToken.None));
+        Assert.Contains(ctorLogger.Messages, m => m.Contains("Pi-style context compaction succeeded", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CompactAsync_ToolOutputContainingClampedMarkerLiteralInBody_IsStillClamped()
+    {
+        var summarizer = new FakeSummarizerClient((_, _) =>
+            new ChatResponse([new ChatMessage(ChatRole.Assistant, "## Goal\nShort summary")]));
+
+        var fileContentWithMarkerLiteral = "const string m = \"... [Output clamped to \";\n" + new string('X', 10_000);
+        var toolResult = new FunctionResultContent("c_marker", fileContentWithMarkerLiteral);
+        var messages = new List<ChatMessage>
+        {
+            new(ChatRole.System, "sys"),
+            new(ChatRole.User, "task"),
+            new(ChatRole.User, "old turn " + new string('o', 1_500)),
+            new(ChatRole.Assistant, "old reply " + new string('a', 1_500)),
+            new(ChatRole.Assistant, [new FunctionCallContent("c_marker", "read_file", new Dictionary<string, object?> { ["path"] = "Estimator.cs" })]),
+            new(ChatRole.Tool, [toolResult]),
+            new(ChatRole.User, "wrap up")
+        };
+
+        var options = new PiStyleCompactionOptions
+        {
+            ContextWindowTokens = 900,
+            ReserveTokens = 100,
+            KeepRecentTokens = 250,
+            SafetyMarginTokens = 50,
+            EmergencyToolResultMaxChars = 500,
+            ToolResultMaxChars = 200
+        };
+
+        var strategy = new PiStyleCompactionStrategy(options, summarizer);
+        var index = PiStyleCompactionStrategy.CreateIndex(messages);
+
+        Assert.True(await strategy.CompactAsync(index, NullLogger.Instance, CancellationToken.None));
+
+        var clampedText = toolResult.Result?.ToString() ?? string.Empty;
+        Assert.True(clampedText.Length < 500, $"Expected clamped length < 500, got {clampedText.Length}");
+        Assert.EndsWith($"{ModelCalibratedTokenEstimator.ClampedOutputMarker}200 characters]", clampedText, StringComparison.Ordinal);
+
+        // Verify progressive ceiling clamping shrinks further without stacking trailing clamp markers
+        var toolResult2 = new FunctionResultContent("c_marker_2", fileContentWithMarkerLiteral);
+        var messages2 = new List<ChatMessage>
+        {
+            new(ChatRole.System, "sys"),
+            new(ChatRole.User, "task"),
+            new(ChatRole.User, "old turn " + new string('o', 1_500)),
+            new(ChatRole.Assistant, "old reply " + new string('a', 1_500)),
+            new(ChatRole.Assistant, [new FunctionCallContent("c_marker_2", "read_file", new Dictionary<string, object?> { ["path"] = "Estimator.cs" })]),
+            new(ChatRole.Tool, [toolResult2]),
+            new(ChatRole.User, "wrap up")
+        };
+
+        var progressiveOptions = new PiStyleCompactionOptions
+        {
+            ContextWindowTokens = 900,
+            ReserveTokens = 100,
+            KeepRecentTokens = 250,
+            SafetyMarginTokens = 50,
+            MaxCompactedContextTokens = 450,
+            EmergencyToolResultMaxChars = 3_000,
+            ToolResultMaxChars = 2_000
+        };
+
+        var progressiveStrategy = new PiStyleCompactionStrategy(progressiveOptions, summarizer);
+        var progressiveIndex = PiStyleCompactionStrategy.CreateIndex(messages2);
+
+        Assert.True(await progressiveStrategy.CompactAsync(progressiveIndex, NullLogger.Instance, CancellationToken.None));
+
+        var progressiveClamped = toolResult2.Result?.ToString() ?? string.Empty;
+        Assert.True(progressiveClamped.Length < 1_500, $"Expected progressive clamp below 1,500 chars, got {progressiveClamped.Length}");
+        // Only the original literal in the file body plus one trailing clamp marker (never stacked)
+        var markerCount = progressiveClamped.Split(ModelCalibratedTokenEstimator.ClampedOutputMarker, StringSplitOptions.None).Length - 1;
+        Assert.Equal(2, markerCount);
+    }
+
+    [Fact]
+    public async Task CompactAsync_EvictedImageMarkerFormatterException_RollsBackAllMutationsExclusionsAndSummary()
+    {
+        static DataContent CreateImage(string path) => new(new byte[] { 1, 2, 3, 4 }, VisionDefaults.MediaTypePng)
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [VisionDefaults.PropSourcePath] = path,
+                [VisionDefaults.PropWidthPx] = 512,
+                [VisionDefaults.PropHeightPx] = 512
+            }
+        };
+
+        var img1 = CreateImage("panels/001.png");
+        var img2 = CreateImage("panels/002.png");
+        var img3 = CreateImage("panels/003.png");
+        var hugeToolText = new string('T', 10_000);
+        var toolResult = new FunctionResultContent("r1", hugeToolText);
+
+        var messages = new List<ChatMessage>
+        {
+            new(ChatRole.System, "sys"),
+            new(ChatRole.User, "task"),
+            new(ChatRole.User, "old " + new string('o', 1_500)),
+            new(ChatRole.Assistant, [new FunctionCallContent("r1", "read_file", new Dictionary<string, object?> { ["path"] = "x.md" })]),
+            new(ChatRole.Tool, [toolResult]),
+            new(ChatRole.Assistant, [img1]),
+            new(ChatRole.Assistant, [img2]),
+            new(ChatRole.Assistant, [img3]),
+            new(ChatRole.User, "final")
+        };
+
+        int formatterCalls = 0;
+        var summarizer = new FakeSummarizerClient((_, _) =>
+            new ChatResponse([new ChatMessage(ChatRole.Assistant, "## Goal\nShort")]));
+        var strategy = new PiStyleCompactionStrategy(new PiStyleCompactionOptions
+        {
+            ContextWindowTokens = 1_500,
+            ReserveTokens = 200,
+            KeepRecentTokens = 1_100,
+            SafetyMarginTokens = 50,
+            EmergencyToolResultMaxChars = 500,
+            ToolResultMaxChars = 200,
+            MaxImagesInActiveWindow = 1,
+            EvictedImageMarkerFormatter = path =>
+            {
+                formatterCalls++;
+                if (formatterCalls == 2)
+                {
+                    throw new InvalidOperationException("formatter boom");
+                }
+                return $"<evicted:{path}>";
+            }
+        }, summarizer);
+
+        var index = PiStyleCompactionStrategy.CreateIndex(messages);
+        var originalGroupCount = index.Groups.Count;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            strategy.CompactAsync(index, NullLogger.Instance, CancellationToken.None).AsTask());
+
+        Assert.Equal(2, formatterCalls);
+        Assert.Equal(originalGroupCount, index.Groups.Count);
+        Assert.DoesNotContain(index.Groups, g => g.Kind == CompactionGroupKind.Summary);
+        Assert.All(index.Groups, g =>
+        {
+            Assert.False(g.IsExcluded);
+            Assert.Null(g.ExcludeReason);
+        });
+        Assert.Equal(hugeToolText, toolResult.Result);
+
+        var remainingImages = index.Groups
+            .SelectMany(g => g.Messages)
+            .SelectMany(m => m.Contents.OfType<DataContent>())
+            .ToList();
+        Assert.Equal(3, remainingImages.Count);
+        Assert.Same(img1, remainingImages[0]);
+        Assert.Same(img2, remainingImages[1]);
+        Assert.Same(img3, remainingImages[2]);
     }
 }

@@ -30,6 +30,8 @@ public sealed class PiStyleCompactionStrategy : CompactionStrategy
     /// <summary>Maximum characters kept per user message in the built-in deterministic fallback summary.</summary>
     public const int MaxDeterministicGoalChars = 500;
 
+    private const string ClampedOutputSuffix = " characters]";
+
     private static readonly Lazy<Func<IList<ChatMessage>, Tokenizer?, CompactionMessageIndex>> CreateIndexDelegate =
         new(CreateIndexFactory);
 
@@ -530,7 +532,7 @@ public sealed class PiStyleCompactionStrategy : CompactionStrategy
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        var effectiveLogger = logger ?? _logger ?? NullLogger.Instance;
+        var effectiveLogger = _logger ?? logger ?? NullLogger.Instance;
         if (!_options.Enabled) return false;
 
         int projectedPromptTokens = CalculateProjectedPromptTokens(index);
@@ -888,63 +890,99 @@ public sealed class PiStyleCompactionStrategy : CompactionStrategy
             throw;
         }
 
-        // 7. Exclude summarized groups from active context
-        foreach (var g in groupsToSummarize)
-        {
-            g.IsExcluded = true;
-            g.ExcludeReason = _options.ExcludeReason;
-        }
+        // 7-9. Exclude summarized groups, insert checkpoint summary, enforce post-compaction ceiling & active image window
+        bool groupsExcluded = false;
+        bool summaryInserted = false;
+        var evictedImages = new List<(int GroupIndex, int MessageIndex, int ContentIndex, DataContent Original)>();
+        ChatMessage summaryMessage;
+        int postCompactionTokens;
 
-        if (existingSummaryGroup != null)
+        void RollbackCommit()
         {
-            existingSummaryGroup.IsExcluded = true;
-            existingSummaryGroup.ExcludeReason = _options.ExcludeReason;
-        }
-
-        // 8. Insert Structured Summary Group immediately after Anchor
-        var summaryMessage = new ChatMessage(
-            _options.SummaryMessageRole,
-            $"{effectivePreamble}{fullSummary}")
-        {
-            AdditionalProperties = new AdditionalPropertiesDictionary
+            for (int i = evictedImages.Count - 1; i >= 0; i--)
             {
-                [CompactionMessageGroup.SummaryPropertyKey] = true
+                var (gIdx, mIdx, cIdx, original) = evictedImages[i];
+                groups[gIdx].Messages[mIdx].Contents[cIdx] = original;
             }
-        };
+            evictedImages.Clear();
 
-        index.InsertGroup(anchorEndIndex + 1, CompactionGroupKind.Summary, [summaryMessage], null);
+            if (summaryInserted)
+            {
+                index.Groups.RemoveAt(anchorEndIndex + 1);
+                summaryInserted = false;
+            }
 
-        // 9. Enforce Post-Compaction token ceiling and active image window
-        EnforcePostCompactionTokenCeiling(groups, anchorEndIndex + 1, estimator, effectiveLogger, contentMutations, mutatedGroups);
-        var evictedImages = EnforceActiveImageWindowOnGroups(
-            groups,
-            _options.MaxImagesInActiveWindow,
-            _options.EvictedImageMarkerFormatter,
-            effectiveLogger,
-            mutatedGroups);
+            if (groupsExcluded)
+            {
+                foreach (var g in groupsToSummarize)
+                {
+                    g.IsExcluded = false;
+                    g.ExcludeReason = null;
+                }
+                if (existingSummaryGroup != null)
+                {
+                    existingSummaryGroup.IsExcluded = false;
+                    existingSummaryGroup.ExcludeReason = null;
+                }
+                groupsExcluded = false;
+            }
 
-        int postCompactionTokens = groups
-            .Where(g => !g.IsExcluded)
-            .Sum(g => CompactionGroupTokenEstimator.EstimateGroupTokens(g, estimator, mutatedGroups.Contains(g)));
+            RevertMutations(contentMutations);
+        }
+
+        try
+        {
+            // 7. Exclude summarized groups from active context
+            foreach (var g in groupsToSummarize)
+            {
+                g.IsExcluded = true;
+                g.ExcludeReason = _options.ExcludeReason;
+            }
+
+            if (existingSummaryGroup != null)
+            {
+                existingSummaryGroup.IsExcluded = true;
+                existingSummaryGroup.ExcludeReason = _options.ExcludeReason;
+            }
+            groupsExcluded = true;
+
+            // 8. Insert Structured Summary Group immediately after Anchor
+            summaryMessage = new ChatMessage(
+                _options.SummaryMessageRole,
+                $"{effectivePreamble}{fullSummary}")
+            {
+                AdditionalProperties = new AdditionalPropertiesDictionary
+                {
+                    [CompactionMessageGroup.SummaryPropertyKey] = true
+                }
+            };
+
+            index.InsertGroup(anchorEndIndex + 1, CompactionGroupKind.Summary, [summaryMessage], null);
+            summaryInserted = true;
+
+            // 9. Enforce Post-Compaction token ceiling and active image window
+            EnforcePostCompactionTokenCeiling(groups, anchorEndIndex + 1, estimator, effectiveLogger, contentMutations, mutatedGroups);
+            EnforceActiveImageWindowOnGroups(
+                groups,
+                _options.MaxImagesInActiveWindow,
+                _options.EvictedImageMarkerFormatter,
+                effectiveLogger,
+                mutatedGroups,
+                evictedImages);
+
+            postCompactionTokens = groups
+                .Where(g => !g.IsExcluded)
+                .Sum(g => CompactionGroupTokenEstimator.EstimateGroupTokens(g, estimator, mutatedGroups.Contains(g)));
+        }
+        catch
+        {
+            RollbackCommit();
+            throw;
+        }
 
         if (isEmergencyPass && (postCompactionTokens >= includedEstimatedTokens || postCompactionTokens >= projectedPromptTokens))
         {
-            foreach (var (gIdx, mIdx, cIdx, original) in evictedImages)
-            {
-                groups[gIdx].Messages[mIdx].Contents[cIdx] = original;
-            }
-            index.Groups.RemoveAt(anchorEndIndex + 1);
-            foreach (var g in groupsToSummarize)
-            {
-                g.IsExcluded = false;
-                g.ExcludeReason = null;
-            }
-            if (existingSummaryGroup != null)
-            {
-                existingSummaryGroup.IsExcluded = false;
-                existingSummaryGroup.ExcludeReason = null;
-            }
-            RevertMutations(contentMutations);
+            RollbackCommit();
 
             effectiveLogger.LogWarning(
                 "Emergency context compaction did not reduce context size: pre {PreTokens} (estimated {PreEstimatedTokens}), post {PostTokens}",
@@ -1126,10 +1164,9 @@ public sealed class PiStyleCompactionStrategy : CompactionStrategy
         }
 
         int payloadLen = text.Length;
-        int markerIdx = text.IndexOf(ModelCalibratedTokenEstimator.ClampedOutputMarker, StringComparison.Ordinal);
-        if (markerIdx >= 0)
+        if (TryFindTrailingClampMarker(text, out int existingPayloadLen))
         {
-            payloadLen = markerIdx > 0 && text[markerIdx - 1] == '\n' ? markerIdx - 1 : markerIdx;
+            payloadLen = existingPayloadLen;
             if (payloadLen <= effectiveTarget)
             {
                 return false;
@@ -1137,7 +1174,51 @@ public sealed class PiStyleCompactionStrategy : CompactionStrategy
         }
 
         targetLen = Math.Min(effectiveTarget, payloadLen);
-        clamped = text[..targetLen] + $"\n{ModelCalibratedTokenEstimator.ClampedOutputMarker}{targetLen.ToString("N0", CultureInfo.InvariantCulture)} characters]";
+        clamped = text[..targetLen] + $"\n{ModelCalibratedTokenEstimator.ClampedOutputMarker}{targetLen.ToString("N0", CultureInfo.InvariantCulture)}{ClampedOutputSuffix}";
+        return true;
+    }
+
+    private static bool TryFindTrailingClampMarker(string text, out int payloadEndIndex)
+    {
+        payloadEndIndex = text.Length;
+        if (!text.EndsWith(ClampedOutputSuffix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        int markerIdx = text.LastIndexOf(ModelCalibratedTokenEstimator.ClampedOutputMarker, StringComparison.Ordinal);
+        if (markerIdx < 0)
+        {
+            return false;
+        }
+
+        int countStart = markerIdx + ModelCalibratedTokenEstimator.ClampedOutputMarker.Length;
+        int countEnd = text.Length - ClampedOutputSuffix.Length;
+        if (countEnd <= countStart)
+        {
+            return false;
+        }
+
+        bool sawDigit = false;
+        for (int i = countStart; i < countEnd; i++)
+        {
+            char c = text[i];
+            if (c is >= '0' and <= '9')
+            {
+                sawDigit = true;
+            }
+            else if (c != ',')
+            {
+                return false;
+            }
+        }
+
+        if (!sawDigit)
+        {
+            return false;
+        }
+
+        payloadEndIndex = markerIdx > 0 && text[markerIdx - 1] == '\n' ? markerIdx - 1 : markerIdx;
         return true;
     }
 
@@ -1609,17 +1690,17 @@ public sealed class PiStyleCompactionStrategy : CompactionStrategy
         return false;
     }
 
-    private static List<(int GroupIndex, int MessageIndex, int ContentIndex, DataContent Original)> EnforceActiveImageWindowOnGroups(
+    private static void EnforceActiveImageWindowOnGroups(
         IList<CompactionMessageGroup> groups,
         int maxImages,
         Func<string, string>? evictedImageMarkerFormatter,
         ILogger logger,
-        HashSet<CompactionMessageGroup> mutatedGroups)
+        HashSet<CompactionMessageGroup> mutatedGroups,
+        List<(int GroupIndex, int MessageIndex, int ContentIndex, DataContent Original)> evicted)
     {
-        var evicted = new List<(int GroupIndex, int MessageIndex, int ContentIndex, DataContent Original)>();
         if (maxImages <= 0)
         {
-            return evicted;
+            return;
         }
 
         var activeImageLocations = new List<(int GroupIndex, int MessageIndex, int ContentIndex, DataContent Content)>();
@@ -1646,7 +1727,7 @@ public sealed class PiStyleCompactionStrategy : CompactionStrategy
         int excess = activeImageLocations.Count - maxImages;
         if (excess <= 0)
         {
-            return evicted;
+            return;
         }
 
         for (int k = 0; k < excess; k++)
@@ -1670,7 +1751,6 @@ public sealed class PiStyleCompactionStrategy : CompactionStrategy
             "Evicted {EvictedCount} oldest image attachment(s) during context compaction to maintain the active window limit of {MaxImages}.",
             excess,
             maxImages);
-        return evicted;
     }
 
     /// <summary>
