@@ -9,6 +9,7 @@ using Pmad.AI.Guardrails;
 using Pmad.AI.Healing;
 using Pmad.AI.OpenAI;
 using Pmad.AI.Reasoning;
+using Pmad.AI.Tokens;
 using Pmad.AI.Tools;
 using Pmad.AI.Transcripts;
 using Pmad.AI.Vision;
@@ -490,6 +491,46 @@ public static class Program
             .Build();
         _ = await openAiPipeline.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
         Console.WriteLine("✓ Pmad.AI.Reasoning and Pmad.AI.OpenAI verified");
+
+        // Compaction & ModelCalibratedTokenEstimator (AOT-safe core primitives)
+        using var smokeJsonDoc = JsonDocument.Parse("{\"nested\":42}");
+        var smokeMessages = new List<ChatMessage>
+        {
+            new(ChatRole.User, "Smoke test goal"),
+            new(ChatRole.Assistant,
+            [
+                new FunctionCallContent("sc1", "read_file", new Dictionary<string, object?>
+                {
+                    ["path"] = "docs/spec.md",
+                    ["meta"] = new Dictionary<string, object?> { ["k"] = "v" },
+                    ["arr"] = new[] { "a", "b" },
+                    ["raw"] = smokeJsonDoc.RootElement,
+                    ["bytes"] = new byte[] { 1, 2, 3 }
+                })
+            ]),
+            new(ChatRole.Tool,
+            [
+                new FunctionResultContent("sc1", new Dictionary<string, object?> { ["ok"] = true, ["text"] = new string('z', 2000) })
+            ])
+        };
+        var estTokens = ModelCalibratedTokenEstimator.EstimateMessagesTokens(smokeMessages, "qwen3");
+        if (estTokens <= 0)
+        {
+            throw new InvalidOperationException("ModelCalibratedTokenEstimator returned non-positive estimate");
+        }
+        var tracker = new FileOperationTracker();
+        tracker.RecordMessages(smokeMessages);
+        var opsXml = tracker.FormatFileOperationsXml();
+        if (!opsXml.Contains("docs/spec.md"))
+        {
+            throw new InvalidOperationException("FileOperationTracker failed to track docs/spec.md: " + opsXml);
+        }
+        var serializedTranscript = ConversationSerializer.SerializeConversation(smokeMessages, maxToolResultChars: 500, maxTokens: 200, modelId: "gemma-4");
+        if (!serializedTranscript.Contains("Smoke test goal"))
+        {
+            throw new InvalidOperationException("ConversationSerializer failed: " + serializedTranscript);
+        }
+        Console.WriteLine("✓ ModelCalibratedTokenEstimator, FileOperationTracker, and ConversationSerializer verified");
 
         Console.WriteLine("[AOT Smoke Test] ALL AOT CHECKS PASSED SUCCESSFULLY!");
         return 0;

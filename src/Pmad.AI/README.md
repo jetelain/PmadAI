@@ -56,6 +56,7 @@ Targeting `.NET 10.0` with `<IsAotCompatible>true</IsAotCompatible>`, `Pmad.AI` 
   - `ToolResultCompactor` & `ToolResultCompactionChatClient`: prunes bulky tool outputs (compiler logs, test runs, file reads) outside the active window using configurable prefix/suffix retention.
   - Configurable `MutateInPlace` flag: `false` (default) preserves caller history via shallow copies; `true` modifies lists in-place with zero allocations.
   - Integrates with `ISpeculativeSummarizer` for background precomputed summaries.
+  - `ConversationSerializer` & `FileOperationTracker`: Native AOT-safe transcript serialization for summarization (with progressive tool-result clamping, reasoning omission, image placeholders, and middle-turn elision) and lossless `<read-files>` / `<modified-files>` tracking across repeated compactions.
 
 - **Declarative Tool Dispatching (`LenientToolDispatcher`)**:
   - Canonical tool alias resolution, case-insensitive parameter remapping, and virtual-to-shell command translation templates (`{name}` and `{name:default}`).
@@ -67,8 +68,9 @@ Targeting `.NET 10.0` with `<IsAotCompatible>true</IsAotCompatible>`, `Pmad.AI` 
   - Roslyn analyzer emitting compile-time diagnostics: `PMAD001` (invalid parameter alias), `PMAD002` (duplicate tool alias), and `PMAD003` (unnamed lambda tool alias).
   - Incremental generator automatically synthesizing `GeneratedToolMappings.Create()` from `[ToolAlias]`, `[ToolParameterAlias]`, and `[ToolTranslation]` attributes.
 
-- **Zero-Allocation Heuristic Token Estimator (`HeuristicTokenEstimator`)**:
+- **Zero-Allocation Heuristic Token Estimator (`HeuristicTokenEstimator` & `ModelCalibratedTokenEstimator`)**:
   - Fast blended token approximations operating over `ReadOnlySpan<char>` with zero heap allocation.
+  - `ModelCalibratedTokenEstimator`: model-preset selector (`Qwen`, `Gemma`, `Default`) estimating full `ChatMessage` sequences including chat framing, reasoning traces, tool calls/results (AOT-safe), and tile-based image tokens.
 
 - **Zero-KV-Loss Multimodal Vision (`Pmad.AI.Vision`)**:
   - `MultimodalToolInjectionChatClient` (registered via `.UseMultimodalToolInjection(queue)`): deterministically injects staged tool images in a paired `ChatRole.User` message after contiguous `ChatRole.Tool` runs while preserving KV-cache prefix stability and enforcing a sliding active image window (`MaxImagesInActiveWindow`).
@@ -100,9 +102,9 @@ dotnet add package Pmad.AI
 | **`Pmad.AI.Tools`** | Tool dispatching, aliasing, translations, and attributes | `LenientToolDispatcher`, `ToolMapping`, `ToolTranslation`, `[ToolAlias]`, `[ToolParameterAlias]`, `[ToolTranslation]` |
 | **`Pmad.AI.Healing`** | Payload healing and protocol repair for local/open-weights models | `ToolCallHealingTransform`, `ToolCallHealingChatClient`, `StreamingHealingMode` |
 | **`Pmad.AI.Guardrails`** | Execution loop breaker, shell security validation, and workspace path confinement | `ToolLoopCircuitBreaker`, `ToolLoopCircuitBreakerChatClient`, `ReadOnlyCommandValidator`, `CommandValidationRule`, `ShellDialect`, `WorkspacePathGuard` |
-| **`Pmad.AI.Compaction`** | Context window history compaction and speculative summarization | `ICompactionOptions`, `ToolResultCompactor`, `ThinkingTraceCompactor`, `ThinkingTraceCompactionChatClient`, `ISpeculativeSummarizer`, `OllamaSpeculativeSummarizer`, `OllamaApiClient` |
+| **`Pmad.AI.Compaction`** | Context window history compaction and speculative summarization | `ICompactionOptions`, `ToolResultCompactor`, `ThinkingTraceCompactor`, `ThinkingTraceCompactionChatClient`, `ConversationSerializer`, `FileOperationTracker`, `ISpeculativeSummarizer`, `OllamaSpeculativeSummarizer`, `OllamaApiClient` |
 | **`Pmad.AI.Transcripts`** | Audit-grade Markdown transcript logging | `VerbatimTranscriptChatClient`, `VerbatimTranscriptOptions` |
-| **`Pmad.AI.Tokens`** | Fast zero-allocation token estimation | `HeuristicTokenEstimator` |
+| **`Pmad.AI.Tokens`** | Fast zero-allocation and model-calibrated token estimation | `HeuristicTokenEstimator`, `ModelCalibratedTokenEstimator` |
 | **`Pmad.AI.Vision`** | Zero-KV-loss multimodal tool injection, vision tool, header inspection, and token budgeting | `VisionTool`, `IVisionImageSourceResolver`, `MultimodalToolInjectionChatClient`, `MultimodalAttachmentQueue`, `ImageHeaderInspector`, `VisionTokenEstimator`, `PassThroughVisionImageNormalizer` |
 | **`Pmad.AI.Reasoning`** | Reasoning option gating, model classifiers, and Ollama `/api/show` parsing | `ReasoningOptionsChatClient`, `ReasoningModelClassifier`, `ReasoningEffortParser`, `OllamaShowParser`, `ModelThinkingCapability`, `OllamaThinkingEffortMapper`, `UsageDetailsReasoningExtensions` |
 

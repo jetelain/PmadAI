@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Pmad.AI.Agents/Pmad.AI.Agents.csproj" />
     <Project Path="src/Pmad.AI.LlamaSharp/Pmad.AI.LlamaSharp.csproj" />
     <Project Path="src/Pmad.AI/Pmad.AI.csproj" Id="ca0054a3-672d-45ba-92b6-d727b56fc42d" />
     <Project Path="src/Pmad.AI.OpenAI/Pmad.AI.OpenAI.csproj" />
@@ -11,6 +12,7 @@
     <Project Path="benchmarks/Pmad.AI.MicroBenchmarks/Pmad.AI.MicroBenchmarks.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Pmad.AI.Agents.Tests/Pmad.AI.Agents.Tests.csproj" />
     <Project Path="tests/Pmad.AI.Benchmark.Tests/Pmad.AI.Benchmark.Tests.csproj" />
     <Project Path="tests/Pmad.AI.LlamaSharp.Tests/Pmad.AI.LlamaSharp.Tests.csproj" />
     <Project Path="tests/Pmad.AI.OpenAI.Tests/Pmad.AI.OpenAI.Tests.csproj" />
